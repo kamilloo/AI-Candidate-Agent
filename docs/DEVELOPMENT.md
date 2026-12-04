@@ -40,6 +40,52 @@ The closure fields change the pre-release ledger schema. Startup rejects the old
 
 Prompt and provider controls for SEC-03/04/12 and COST-03/04 remain M2B work. The original demonstration examples require the M3/M4 interfaces and are scheduled for M5 regression testing.
 
+## M2A knowledge profile validation
+
+`load_profile(settings.profile_path)` validates local development fixtures. The existing `data/candidate.example.yaml` contains two fictional records and is suitable for offline tests. `load_approved_profile(settings.profile_path)` verifies the same bytes it later parses against the code-pinned approved YAML fingerprint, then checks the exact CV source URL, original CV fingerprint, and 39 approved ID/category pairs. Both paths strictly require version `0.3` and language `pl`. The YAML fingerprint identifies the reviewed mapping and the CV fingerprint identifies the source document. The loader never fetches a source URL or reads the original CV.
+
+The defensive limits are 64 KiB, 100 records, 32 characters per ID, 1,000 per evidence text, 200 per source label, and 20,000 total evidence characters. These limits accommodate the owner-reported artifact and are separate from M2B billable-token bounds. The loader accepts UTF-8 regular files, rejects duplicate mapping keys and evidence IDs, and excludes aliases, anchors, explicit tags, and deep nesting. Pydantic rejects extra fields and incompatible types. Ordered records and their source labels retain the parsed evidence text exactly. An omitted experience classification remains unspecified.
+
+### Verify the approved private artifact offline
+
+In the existing Python environment, set `ACA_PROFILE_PATH` to the private YAML on its read-only mount. Run the following in a protected owner terminal with the application settings available. The invocation loads only the profile and prints four fields on success. A failure exits nonzero with a controlled diagnostic.
+
+```sh
+ACA_PROFILE_PATH='/private/path/to/candidate.yaml' python - <<'PYPROFILE'
+import json
+
+from candidate_agent.agent import ProfileError, load_approved_profile
+from candidate_agent.config import ConfigurationError, load_settings
+
+try:
+    profile = load_approved_profile(load_settings().profile_path)
+except (ConfigurationError, ProfileError) as error:
+    raise SystemExit(str(error)) from None
+
+print(json.dumps({
+    "profile_version": profile.profile_version,
+    "language": profile.language,
+    "record_count": len(profile.records),
+    "approved_fingerprint_match": True,
+}))
+PYPROFILE
+```
+
+The expected result is version `0.3`, language `pl`, record count `39`, and approved fingerprint match `true`. The owner independently checked both fingerprints and the record inventory. The actual loader smoke test against the private file remains outstanding. The ordinary suite uses fictional data, including a test-only approval snapshot.
+
+### M2A verification and traceability
+
+The full M0 through M2A suite passed 211 tests, 52 more than the merged M1.1 baseline, with zero failed or skipped. The existing upstream Starlette/AnyIO `BlockingPortal` deprecation warning remains. Dependency check and offline source and wheel builds passed. The installed wheel loaded the fictional fixture and rejected it under the real approval check.
+
+| Requirements | M2A component coverage |
+|---|---|
+| DATA-01–10 | Pin the approved mapping and provenance, bound and identify records, retain explicit experience classification, preserve evidence and unknowns, and keep the private artifact outside Git on the read-only deployment mount. M1 retains question input validation. |
+| FR-03–09/13 | Provide ordered CV evidence, exact text, approved source labels and ID lookup for M2B grounding and answer behavior. |
+| PRIV-01–04/08/11 | Preserve the owner-approved privacy-filtered mapping byte for byte, with safe loader errors and no evidence logging, automatic rewriting or inference from professional locations. |
+| AC-21/27 | Synthetic tests exercise malformed and unapproved profile rejection, provenance and safe errors. Private-artifact loading, provider context, and end-to-end grounding and privacy remain release checks. |
+
+Production startup and paid calls remain disabled. M2B owns prompt and provider-output validation, exact quotation checking, and verified pricing and complete billable-token bounds. Deployment must verify the read-only mount and execute the owner check against the actual private artifact.
+
 ## Offline owner CLI
 
 For a disposable local ledger, set an explicit **synthetic** reservation amount. The following amount has no connection to provider pricing.
