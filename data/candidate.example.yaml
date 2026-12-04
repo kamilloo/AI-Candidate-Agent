@@ -1,0 +1,16 @@
+# Entirely fictional data, for offline tests only. Never deploy as real evidence.
+profile_version: '0.3'
+language: pl
+source:
+  type: cv
+  url: https://example.invalid/synthetic-cv.pdf
+  sha256: '0000000000000000000000000000000000000000000000000000000000000000'
+records:
+  - id: SUM-001
+    category: professional_summary
+    text: Fikcyjna osoba testowa tworzy przykładowe aplikacje.
+    source_label: Syntetyczne CV — profil, s. 1
+  - id: TEC-001
+    category: technology
+    text: W przykładowym CV wymieniono Python.
+    source_label: Syntetyczne CV — technologie, s. 1

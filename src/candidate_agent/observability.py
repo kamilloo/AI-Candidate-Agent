@@ -1,0 +1,78 @@
+"""Request correlation and safe metadata-only event foundation."""
+from contextvars import ContextVar
+from time import monotonic_ns
+from typing import Callable
+from uuid import uuid4
+
+from starlette.types import ASGIApp, Message, Receive, Scope, Send
+
+_request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
+EventSink = Callable[..., None]
+
+
+def current_request_id() -> str | None:
+    return _request_id.get()
+
+
+def configure_logging() -> None:
+    """Use the approved structlog dependency, with no silent fallback."""
+    import structlog
+
+    structlog.configure(
+        processors=[structlog.processors.add_log_level,
+                    structlog.processors.TimeStamper(fmt="iso", utc=True),
+                    structlog.processors.JSONRenderer()],
+        logger_factory=structlog.PrintLoggerFactory(),
+        cache_logger_on_first_use=False,
+    )
+
+
+def emit_event(event: str, *, request_id: str, status_code: int | None,
+               elapsed_ms: int, outcome: str) -> None:
+    """Narrow allowlist of fields; never accept arbitrary request payloads."""
+    import structlog
+
+    structlog.get_logger().info(event, request_id=request_id,
+                                status_code=status_code, elapsed_ms=elapsed_ms,
+                                outcome=outcome)
+
+
+class RequestCorrelationMiddleware:
+    """Generate an independent UUID at ingress, ignoring client-supplied IDs."""
+
+    def __init__(self, app: ASGIApp, event_sink: EventSink = emit_event) -> None:
+        self.app = app
+        self.event_sink = event_sink
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] != "http":
+            await self.app(scope, receive, send)
+            return
+        request_id = str(uuid4())
+        token = _request_id.set(request_id)
+        scope.setdefault("state", {})["request_id"] = request_id
+        started = monotonic_ns()
+        status_code = None
+        outcome = "interrupted"
+
+        async def send_with_id(message: Message) -> None:
+            nonlocal status_code
+            if message["type"] == "http.response.start":
+                status_code = message["status"]
+                headers = [(k, v) for k, v in message.get("headers", [])
+                           if k.lower() != b"x-request-id"]
+                message = {**message, "headers": [*headers,
+                           (b"x-request-id", request_id.encode("ascii"))]}
+            await send(message)
+
+        try:
+            await self.app(scope, receive, send_with_id)
+            outcome = "completed" if status_code is not None else "interrupted"
+        finally:
+            try:
+                self.event_sink("request_completed", request_id=request_id,
+                                status_code=status_code,
+                                elapsed_ms=(monotonic_ns() - started) // 1_000_000,
+                                outcome=outcome)
+            finally:
+                _request_id.reset(token)

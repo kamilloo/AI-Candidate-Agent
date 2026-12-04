@@ -1,0 +1,32 @@
+# Local secrets, private profile and storage
+.env
+.env.*
+!.env.example
+private/
+*.pem
+*.key
+*.pdf
+candidate.yaml
+*.db
+*.db-*
+*.sqlite
+*.sqlite-*
+*.sqlite3
+*.sqlite3-*
+*.log
+/data/*
+!/data/candidate.example.yaml
+
+# Python and local tooling
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.coverage
+htmlcov/
+.mypy_cache/
+.ruff_cache/
+*.egg-info/
+build/
+dist/

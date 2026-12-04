@@ -1,0 +1,29 @@
+[build-system]
+requires = ["setuptools>=77,<83"]
+build-backend = "setuptools.build_meta"
+
+[project]
+name = "ai-candidate-agent"
+version = "0.1.0"
+description = "Secure CV-grounded recruitment agent"
+requires-python = ">=3.12,<3.14"
+dependencies = [
+    "fastapi==0.128.2",
+    "uvicorn==0.48.0",
+    "pydantic==2.13.5",
+    "pydantic-settings==2.14.1",
+    "PyYAML==6.0.3",
+    "google-genai==3.7.0",
+    "structlog==25.5.0",
+    "Jinja2==3.1.6",
+]
+
+[project.optional-dependencies]
+test = ["pytest==9.0.2", "httpx==0.28.1"]
+
+[tool.setuptools.packages.find]
+where = ["src"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+pythonpath = ["src"]
