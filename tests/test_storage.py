@@ -23,11 +23,12 @@ def ledger(tmp_path):
     return make_ledger(tmp_path)
 
 
-def make_ledger(tmp_path, *, max_calls=100, max_cost=5_000_000, cost=50_000):
+def make_ledger(tmp_path, *, max_calls=100, max_cost=5_000_000, cost=50_000, retention_days=7):
     now = [NOW]
     settings = Settings(database_path=tmp_path / "ledger.db", environment="test",
                         global_max_calls=max_calls, global_max_cost_microusd=max_cost,
-                        default_token_calls=min(50, max_calls), fixed_cost_microusd=cost)
+                        default_token_calls=min(50, max_calls), fixed_cost_microusd=cost,
+                        audit_retention_days=retention_days)
     Storage.initialize(settings)
     return Storage(settings, clock=lambda: now[0]), now
 
@@ -38,7 +39,9 @@ def sql(storage, query, parameters=()):
 
 
 def reserve(storage, token, request_id=None):
-    return storage.reserve(token, request_id or str(uuid4()), "Czy kandydat zna Pythona?")
+    # Isolate the ledger transaction in accounting tests. Exercise the
+    # supported admission path separately with prepare_chat.
+    return storage._reserve(token, request_id or str(uuid4()), "Czy kandydat zna Pythona?", False)
 
 
 def usage(storage):
@@ -173,17 +176,17 @@ def test_full_approved_cost_cap(tmp_path):
     assert usage(storage) == (10, 5_000_000)
 
 
-def test_duplicate_request_survives_transcript_purge(ledger):
+def test_duplicate_request_then_transcript_purge(ledger):
     storage, now = ledger
     token = storage.create_token().token
     pending = reserve(storage, token)
-    now[0] += 7 * DAY_MS - 1
-    storage.purge_audit(NOW - 1)
-    assert sql(storage, "SELECT * FROM question_audit") == []
     with pytest.raises(ControlError, match="service_unavailable"):
-        reserve(storage, token, pending.request_id)
+        storage.prepare_chat(token, pending.request_id, QUESTION)
+    assert sql(storage, "SELECT count(*) FROM question_audit") == [(1,)]
+    now[0] += 7 * DAY_MS
+    assert storage.purge_audit(NOW) == 1
     assert usage(storage) == (1, 50_000)
-    assert sql(storage, "SELECT * FROM question_audit") == []
+    assert sql(storage, "SELECT request_id FROM attempts") == [(pending.request_id,)]
 
 
 def test_reservation_rollback_and_zero_provider_calls(ledger):
@@ -317,14 +320,109 @@ def test_scope_denied_without_rate_event(ledger):
     assert sql(storage, "SELECT * FROM rate_events") == []
 
 
-def test_failed_stop_write_disables_reservations_in_current_instance(ledger):
+def test_failed_stop_write_blocks_other_instances_and_restart(ledger, monkeypatch):
     storage, _ = ledger
     token = storage.create_token().token
-    storage = Storage(storage.settings, clock=lambda: NOW, busy_timeout_ms=10)
+    reserve(storage, token)
+    peer = Storage(storage.settings, clock=lambda: NOW, busy_timeout_ms=10)
+    with closing(sqlite3.connect(storage.path, isolation_level=None)) as locker:
+        locker.execute("BEGIN IMMEDIATE")
+        with pytest.raises(ControlError, match="service_unavailable"):
+            peer.stop_for_bound_violation()
+    assert sql(storage, "SELECT stopped FROM budget") == [(0,)]
+    with pytest.raises(ControlError, match="service_unavailable"):
+        storage.prepare_chat(token, str(uuid4()), QUESTION)
+
+    # Discard process-local state to exercise the durable restart gate.
+    monkeypatch.setattr("candidate_agent.storage._billing_stops", set())
+    restarted = Storage(storage.settings, clock=lambda: NOW)
+    with pytest.raises(ControlError, match="service_unavailable"):
+        restarted.prepare_chat(token, str(uuid4()), QUESTION)
+    restarted.stop_for_bound_violation()
+    assert sql(storage, "SELECT stopped FROM budget") == [(1,)]
+    assert usage(storage) == (1, 50_000)
+
+
+def test_dual_stop_write_failure_latches_process(ledger, monkeypatch):
+    storage, _ = ledger
+    issued = storage.create_token()
+
+    def fail_marker():
+        raise OSError("synthetic filesystem failure")
+
+    monkeypatch.setattr(storage, "_persist_stop_marker", fail_marker)
+    monkeypatch.setattr(storage, "busy_timeout_ms", 10)
     with closing(sqlite3.connect(storage.path, isolation_level=None)) as locker:
         locker.execute("BEGIN IMMEDIATE")
         with pytest.raises(ControlError, match="service_unavailable"):
             storage.stop_for_bound_violation()
+    peer = Storage(storage.settings, clock=lambda: NOW)
     with pytest.raises(ControlError, match="service_unavailable"):
-        reserve(storage, token)
+        peer.prepare_chat(issued.token, str(uuid4()), QUESTION)
     assert usage(storage) == (0, 0)
+    peer.stop_for_bound_violation()
+    assert sql(storage, "SELECT stopped FROM budget") == [(1,)]
+
+
+def test_closure_survives_cleanup_failure_and_empty_audit(tmp_path):
+    storage, now = make_ledger(tmp_path, retention_days=1)
+    issued = storage.create_token()
+    reserve(storage, issued.token)
+    now[0] += DAY_MS
+    sql(storage, "CREATE TRIGGER reject_purge BEFORE DELETE ON question_audit "
+                 "BEGIN SELECT RAISE(ABORT, 'synthetic deletion failure'); END")
+    with pytest.raises(ControlError, match="service_unavailable"):
+        storage.purge_audit(NOW)
+    sql(storage, "DROP TRIGGER reject_purge")
+    peer = Storage(storage.settings, clock=lambda: now[0])
+    for bucket in ("chat", "access"):
+        with pytest.raises(ControlError, match="invalid_credential"):
+            peer.admit(issued.token, bucket)
+    assert peer.purge_audit(NOW + 1000) == 1
+    assert peer.purge_audit(now[0]) == 0
+    assert sql(peer, "SELECT evaluation_closed_at_ms, audit_purge_after_ms FROM budget") == [
+        (NOW, NOW + DAY_MS)]
+    with pytest.raises(ControlError, match="evaluation_closed"):
+        peer.create_token()
+    assert usage(peer) == (1, 50_000)
+
+
+@pytest.mark.parametrize("change", ["closure", "revocation"])
+def test_credential_rechecked_between_admission_and_reservation(ledger, monkeypatch, change):
+    storage, _ = ledger
+    issued = storage.create_token()
+    original_admit = storage.admit
+
+    def admit_then_invalidate(*args, **kwargs):
+        credential = original_admit(*args, **kwargs)
+        if change == "closure":
+            storage.purge_audit(NOW)
+        else:
+            storage.revoke_token(credential.id)
+        return credential
+
+    monkeypatch.setattr(storage, "admit", admit_then_invalidate)
+    with pytest.raises(ControlError, match="invalid_credential"):
+        storage.prepare_chat(issued.token, str(uuid4()), QUESTION)
+    assert sql(storage, "SELECT * FROM question_audit") == []
+    assert usage(storage) == (0, 0)
+
+
+def test_stopped_ledger_cannot_be_reinitialized_with_marker(ledger, monkeypatch):
+    storage, _ = ledger
+    storage.stop_for_bound_violation()
+    storage.path.unlink()
+    monkeypatch.setattr("candidate_agent.storage._billing_stops", set())
+    with pytest.raises(ControlError, match="billing_stopped"):
+        Storage.initialize(storage.settings)
+    assert not storage.path.exists()
+
+
+def test_unsupported_sqlite_refuses_before_creating_database(tmp_path, monkeypatch):
+    settings = Settings(database_path=tmp_path / "ledger.db", fixed_cost_microusd=1)
+    monkeypatch.setattr(sqlite3, "sqlite_version_info", (3, 36, 0))
+    with pytest.raises(ControlError, match="unsupported_sqlite_version"):
+        Storage.initialize(settings)
+    assert not settings.database_path.exists()
+    with pytest.raises(ControlError, match="unsupported_sqlite_version"):
+        Storage(settings)

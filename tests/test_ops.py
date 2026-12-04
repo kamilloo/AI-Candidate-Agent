@@ -19,7 +19,7 @@ def test_offline_lifecycle_never_resets_global_ledger(tmp_path, monkeypatch, cap
     issued = json.loads(capsys.readouterr().out)
     token = issued["token"]
     storage = Storage(load_settings())
-    storage.reserve(token, str(uuid4()), "Synthetic question")
+    storage.prepare_chat(token, str(uuid4()), b'{"message":"Synthetic question"}')
     capsys.readouterr()
     assert main(["list-tokens"]) == 0
     output = capsys.readouterr().out
@@ -36,8 +36,6 @@ def test_offline_lifecycle_never_resets_global_ledger(tmp_path, monkeypatch, cap
     closure = (datetime.now(timezone.utc) - timedelta(days=8)).isoformat()
     assert main(["purge-audit", "--evaluation-closed-at", closure]) == 0
     assert json.loads(capsys.readouterr().out)["purged"] == 1
-    assert main(["create-token"]) == 0
-    replacement = json.loads(capsys.readouterr().out)
-    assert replacement["id"] != issued["id"]
-    assert replacement["queries_used"] == 0
-    assert sorted(item.queries_used for item in Storage(load_settings()).list_tokens()) == [0, 1]
+    assert main(["create-token"]) == 1
+    assert "evaluation_closed" in capsys.readouterr().err
+    assert [item.queries_used for item in Storage(load_settings()).list_tokens()] == [1]

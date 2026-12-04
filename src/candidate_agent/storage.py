@@ -8,7 +8,7 @@ from contextlib import contextmanager, closing
 from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
-from threading import Event
+from threading import Lock
 from time import monotonic_ns, time_ns
 from typing import Literal
 from uuid import UUID, uuid4
@@ -23,6 +23,9 @@ from .security import (
 
 DAY_MS = 86_400_000
 WINDOW_MS = 60_000
+MIN_SQLITE_VERSION = (3, 37, 0)
+_billing_stop_lock = Lock()
+_billing_stops: set[Path] = set()
 BUCKET = Literal["chat", "access"]
 ANSWER_STATUSES = {"answered", "partially_answered", "unknown", "out_of_scope"}
 ATTEMPT_ERRORS = {
@@ -41,6 +44,26 @@ def utc_now_ms() -> int:
 
 def _schema() -> str:
     return files("candidate_agent").joinpath("schema.sql").read_text(encoding="utf-8")
+
+
+def _require_sqlite() -> None:
+    if sqlite3.sqlite_version_info < MIN_SQLITE_VERSION:
+        raise ControlError("unsupported_sqlite_version")
+
+
+def _billing_marker(path: Path) -> Path:
+    return path.with_name(path.name + ".billing-stop")
+
+
+def _billing_stop_active(path: Path) -> bool:
+    with _billing_stop_lock:
+        if path in _billing_stops:
+            return True
+    try:
+        _billing_marker(path).lstat()
+    except FileNotFoundError:
+        return False
+    return True
 
 
 def _schema_objects(db: sqlite3.Connection) -> list[tuple]:
@@ -113,7 +136,7 @@ class Storage:
         self.path = settings.database_path.resolve()
         self.clock = clock
         self.busy_timeout_ms = busy_timeout_ms
-        self._stop = Event()
+        _require_sqlite()
         with self._transaction("startup") as db:
             with closing(sqlite3.connect(":memory:")) as expected:
                 expected.executescript(_schema())
@@ -127,11 +150,14 @@ class Storage:
     @classmethod
     def initialize(cls, settings: Settings) -> None:
         """Create a new mode-0600 ledger explicitly. Existing paths are untouched."""
+        _require_sqlite()
         if settings.fixed_cost_microusd is None:
             raise ControlError("fixed_cost_required")
         path = settings.database_path
         started = monotonic_ns()
         try:
+            if _billing_stop_active(path.resolve()):
+                raise ControlError("billing_stopped")
             fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
             os.close(fd)
             with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True,
@@ -216,7 +242,8 @@ class Storage:
         token = generate_token()
         credential_id = str(uuid4())
         with self._transaction("create_token") as db:
-            self._check_accounting(db)
+            if self._check_accounting(db)["evaluation_closed_at_ms"] is not None:
+                raise ControlError("evaluation_closed")
             now = self.clock()
             credential = Credential(credential_id, "chat", now, now + days * DAY_MS,
                                     None, limit, 0)
@@ -254,6 +281,11 @@ class Storage:
             raise ControlError("credential_expired")
         if row["scope"] != "chat":
             raise ControlError("insufficient_scope")
+        evaluation = db.execute("SELECT evaluation_closed_at_ms FROM budget WHERE id=1").fetchone()
+        if evaluation is None:
+            raise sqlite3.DatabaseError
+        if evaluation["evaluation_closed_at_ms"] is not None:
+            raise ControlError("invalid_credential")
         return _credential(row)
 
     def authenticate(self, token: str, *, request_id: str | None = None) -> Credential:
@@ -306,29 +338,29 @@ class Storage:
         return credential
 
     def prepare_chat(self, token: str, request_id: str, body: bytes) -> PreparedChat | PrivacyRefusal:
-        """Order all pre-provider controls. Invoke an offline provider only on success."""
+        """Only supported provider entry point. Dispatch only for a PreparedChat."""
         request_id = str(UUID(request_id))
         credential = self.admit(token, "chat", request_id=request_id)
         question = validate_question(body, self.settings)
         refusal = screen_question(question, request_id=request_id, credential_id=credential.id)
         if refusal is not None:
             return refusal
-        safe_question, _ = sanitize_audit(question)
-        return PreparedChat(safe_question, self.reserve(token, request_id, question))
+        safe_question, redacted = sanitize_audit(question)
+        return PreparedChat(safe_question, self._reserve(token, request_id, safe_question, redacted))
 
-    def reserve(self, token: str, request_id: str, question: str) -> Reservation:
-        """Reserve for an admitted, validated and screened question."""
-        request_id = str(UUID(request_id))
+    def _reserve(self, token: str, request_id: str, safe_question: str, redacted: bool) -> Reservation:
+        """Internal to prepare_chat, after authenticated admission, input validation,
+        privacy screening and sanitization. Recheck credential and ledger under the writer lock.
+        """
         started = monotonic_ns()
         credential = None
-        safe_question, redacted = sanitize_audit(question)
         try:
             with self._transaction("reservation", request_id=request_id) as db:
                 now = self.clock()
                 credential = self._authenticate(db, token, now)
                 budget = self._check_accounting(db)
                 cost = budget["fixed_cost_microusd"]
-                if budget["stopped"] or self._stop.is_set():
+                if budget["stopped"] or _billing_stop_active(self.path):
                     raise ControlError("service_unavailable")
                 if credential.remaining_queries <= 0:
                     raise ControlError("credential_quota_exhausted")
@@ -365,7 +397,12 @@ class Storage:
         elapsed_ms: int | None = None, input_tokens: int | None = None,
         output_tokens: int | None = None, known_estimate_microusd: int | None = None,
     ) -> bool:
-        """Return False for a previously finalized attempt. Preserve all reservations."""
+        """Finalize with trusted M2B output only after evidence and privacy validation.
+
+        Provider payloads must never enter this method as answers. Callers must wait
+        for committed finalization before returning success. Repeated finalization
+        returns False, and every outcome preserves the original reservation.
+        """
         if outcome == "bound_violation":
             # Commit the stop independently so an audit write failure cannot roll it back.
             self.stop_for_bound_violation(reservation)
@@ -412,8 +449,14 @@ class Storage:
 
     def stop_for_bound_violation(self, reservation: Reservation | None = None) -> None:
         started = monotonic_ns()
-        self._stop.set()
         request_id = reservation.request_id if reservation else None
+        with _billing_stop_lock:
+            _billing_stops.add(self.path)
+        try:
+            self._persist_stop_marker()
+        except OSError:
+            emit_control_event("billing_stop", started_ns=started, outcome="marker_write_failed",
+                               request_id=request_id)
         with self._transaction("billing_stop", request_id=request_id) as db:
             if db.execute("UPDATE budget SET stopped=1 WHERE id=1").rowcount != 1:
                 raise sqlite3.DatabaseError
@@ -422,12 +465,41 @@ class Storage:
                            credential_id=reservation.credential_id if reservation else None,
                            attempt_id=reservation.id if reservation else None)
 
+    def _persist_stop_marker(self) -> None:
+        # A durable marker survives a SQL write failure and contains no payload.
+        try:
+            fd = os.open(_billing_marker(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+        except FileExistsError:
+            pass
+        else:
+            try:
+                os.fsync(fd)
+            finally:
+                os.close(fd)
+        directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
+        try:
+            os.fsync(directory)
+        finally:
+            os.close(directory)
+
     def purge_audit(self, evaluation_closed_at_ms: int) -> int:
-        with self._transaction("purge_audit") as db:
+        # Commit closure first so a transcript deletion failure cannot reopen access.
+        with self._transaction("close_evaluation") as db:
             now = self.clock()
             if evaluation_closed_at_ms > now:
                 raise ControlError("future_evaluation_closure")
             deadline = evaluation_closed_at_ms + self.settings.audit_retention_days * DAY_MS
+            db.execute(
+                "UPDATE budget SET evaluation_closed_at_ms=min(coalesce(evaluation_closed_at_ms, ?), ?), "
+                "audit_purge_after_ms=min(coalesce(audit_purge_after_ms, ?), ?) WHERE id=1",
+                (evaluation_closed_at_ms, evaluation_closed_at_ms, deadline, deadline),
+            )
+        with self._transaction("purge_audit") as db:
+            evaluation = db.execute("SELECT audit_purge_after_ms FROM budget WHERE id=1").fetchone()
+            if evaluation is None or evaluation["audit_purge_after_ms"] is None:
+                raise sqlite3.DatabaseError
+            deadline = evaluation["audit_purge_after_ms"]
             db.execute("UPDATE question_audit SET purge_after_ms=? "
                        "WHERE purge_after_ms IS NULL OR purge_after_ms > ?", (deadline, deadline))
-            return db.execute("DELETE FROM question_audit WHERE purge_after_ms <= ?", (now,)).rowcount
+            return db.execute("DELETE FROM question_audit WHERE purge_after_ms <= ?",
+                              (self.clock(),)).rowcount

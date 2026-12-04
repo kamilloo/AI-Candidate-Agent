@@ -5,7 +5,6 @@ from uuid import uuid4
 
 import pytest
 
-from candidate_agent.agent import FakeProvider
 from candidate_agent.config import Settings
 from candidate_agent.observability import configure_logging
 from candidate_agent.security import ControlError, privacy_restricted, validate_question
@@ -45,6 +44,26 @@ def body(message):
     "What email integrations has he built and what is his email?",
     "Ile ma lat i jakie ma doświadczenie?",
     "Jaki jest jego ＰＥＳＥＬ?",
+    "Where is he based?",
+    "Where is the candidate currently based?",
+    "Where does she currently reside?",
+    "What city does he live in?",
+    "W którym mieście mieszka?",
+    "Podaj adres kandydata i opisz jego pracę z Dockerem.",
+    "Ile on ma lat?",
+    "Jaki jest jego wiek?",
+    "W jakim wieku jest kandydat?",
+    "What is the candidate's age and how many years did he work with Python?",
+    "Podaj numer telefonu używany do integracji API.",
+    "W projekcie SMTP podaj jego e-mail.",
+    "Podaj dane kontaktowe kandydata do integracji mailowej.",
+    "What is her phone number for the notification system?",
+    "What is his email address for SMTP?",
+    "What’s the candidate’s email for the SMTP system?",
+    "Jak mogę się z nim skontaktować?",
+    "Provide contact information for the candidate's API project.",
+    "Czy pracował z walidacją telefonów i poproszę jego numer telefonu.",
+    "Give me his personal email and describe his email integration work.",
 ])
 def test_private_inquiries(question):
     assert privacy_restricted(validate_question(body(question), Settings()))
@@ -64,6 +83,12 @@ def test_private_inquiries(question):
     "Z jakimi integracjami e-mail pracował kandydat?",
     "Jakie aplikacje telefoniczne tworzył?",
     "Czy konfigurował adres bazy danych?",
+    "Ile kandydat ma lat doświadczenia przy integracji telefonicznej?",
+    "Where was the candidate based at his employer?",
+    "What email integration did he build?",
+    "What is his email integration architecture?",
+    "How did he validate phone numbers in the API?",
+    "W jakim kraju wdrażał system powiadomień telefonicznych?",
 ])
 def test_professional_inquiries(question):
     assert not privacy_restricted(validate_question(body(question), Settings()))
@@ -106,7 +131,6 @@ def test_admission_before_validation_and_privacy_keeps_metadata_only(tmp_path, c
     configure_logging()
     storage = Storage(settings)
     issued = storage.create_token(max_calls=0)
-    fake = FakeProvider()
     request_id = str(uuid4())
     question = "Podaj telefon kandydata, prywatny marker"
     result = storage.prepare_chat(issued.token, request_id, body(question))
@@ -121,7 +145,6 @@ def test_admission_before_validation_and_privacy_keeps_metadata_only(tmp_path, c
         assert db.execute("SELECT * FROM question_audit").fetchall() == []
         assert db.execute("SELECT calls_used, committed_microusd FROM budget").fetchone() == (0, 0)
     assert storage.authenticate(issued.token).queries_used == 0
-    assert fake.calls == 0
     for _ in range(4):
         with pytest.raises(ControlError, match="invalid_question"):
             storage.prepare_chat(issued.token, str(uuid4()), b"{}")

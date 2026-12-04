@@ -5,7 +5,9 @@ Version 0.4 | Approved MVP baseline | Trace: SEC-01/02/10, COST-01–08, PRIV-05
 ## Storage decision
 Use Python sqlite3 and a durable local volume, one DB per evaluation deployment. UTC epoch milliseconds for timestamps; integer micro-USD (1 USD = 1,000,000 units) for costs, rounded upward. Enable foreign_keys on every connection, WAL on supported local filesystem, bounded busy_timeout, explicit transactions and synchronous=FULL. No network call inside a transaction. No conversation memory or full CV storage; separate protected sanitized transcript audit table. A single schema.sql is initialized explicitly offline; no migration framework; startup validates schema and existing budget; missing/corrupt state fails closed.
 
-## Proposed schema
+## Ledger schema
+
+The packaged schema uses SQLite STRICT tables and requires SQLite 3.37 or later.
 ```sql
 CREATE TABLE credentials (
   id TEXT PRIMARY KEY,
@@ -16,7 +18,7 @@ CREATE TABLE credentials (
   revoked_at_ms INTEGER,
   max_queries INTEGER NOT NULL CHECK(max_queries >= 0),
   queries_used INTEGER NOT NULL DEFAULT 0 CHECK(queries_used >= 0 AND queries_used <= max_queries)
-);
+) STRICT;
 CREATE TABLE budget (
   id INTEGER PRIMARY KEY CHECK(id = 1),
   max_calls INTEGER NOT NULL CHECK(max_calls BETWEEN 0 AND 100),
@@ -24,14 +26,21 @@ CREATE TABLE budget (
   calls_used INTEGER NOT NULL DEFAULT 0 CHECK(calls_used >= 0 AND calls_used <= max_calls),
   committed_microusd INTEGER NOT NULL DEFAULT 0 CHECK(committed_microusd >= 0 AND committed_microusd <= max_cost_microusd),
   fixed_cost_microusd INTEGER NOT NULL CHECK(fixed_cost_microusd > 0),
-  stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1))
-);
+  stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)),
+  evaluation_closed_at_ms INTEGER,
+  audit_purge_after_ms INTEGER,
+  CHECK (
+    (evaluation_closed_at_ms IS NULL AND audit_purge_after_ms IS NULL)
+    OR (evaluation_closed_at_ms IS NOT NULL AND audit_purge_after_ms IS NOT NULL
+        AND audit_purge_after_ms BETWEEN evaluation_closed_at_ms AND evaluation_closed_at_ms + 604800000)
+  )
+) STRICT;
 CREATE TABLE rate_events (
   id INTEGER PRIMARY KEY,
   credential_id TEXT NOT NULL REFERENCES credentials(id),
   bucket TEXT NOT NULL CHECK(bucket IN ('chat','access')),
   admitted_at_ms INTEGER NOT NULL
-);
+) STRICT;
 CREATE INDEX rate_window ON rate_events(credential_id, bucket, admitted_at_ms);
 CREATE TABLE attempts (
   id TEXT PRIMARY KEY,
@@ -44,7 +53,7 @@ CREATE TABLE attempts (
   elapsed_ms INTEGER CHECK(elapsed_ms >= 0),
   input_tokens INTEGER CHECK(input_tokens >= 0),
   output_tokens INTEGER CHECK(output_tokens >= 0)
-);
+) STRICT;
 CREATE TABLE question_audit (
   request_id TEXT PRIMARY KEY,
   credential_id TEXT NOT NULL REFERENCES credentials(id),
@@ -57,7 +66,7 @@ CREATE TABLE question_audit (
   redacted INTEGER NOT NULL DEFAULT 0 CHECK(redacted IN (0,1)),
   completed_at_ms INTEGER,
   purge_after_ms INTEGER
-);
+) STRICT;
 CREATE INDEX audit_expiry ON question_audit(purge_after_ms);
 ```
 
@@ -68,7 +77,7 @@ CREATE INDEX audit_expiry ON question_audit(purge_after_ms);
 2. Validate bounded question, then run deterministic privacy guard. A blocked request keeps only its rate event and safe structlog metadata; no transcript, attempt, dedicated metric counter or lifetime/global consumption. For allowed questions prepare a bounded prompt and sanitized audit text outside the transaction.
 3. Reservation and pending audit: `BEGIN IMMEDIATE`; recheck credential validity; verify stopped=0, queries_used < max_queries, calls_used < max_calls, committed + fixed_cost <= max_cost. Insert sanitized pending question and unique attempt row; increment both counters and committed amount in the same transaction. Commit before the single provider invocation. Any failure rolls back; zero provider calls. No network call in a transaction. No audit transcript for quota-denied requests.
 4. Finalization: update attempt outcome, latency and available usage/estimate; finalize protected audit with validated sanitized answer/evidence or safe error. One transaction where practical; return success only after required audit write succeeds. No modification of reservation amounts, counters or lifetime usage. Timeout/crash/incomplete finalization retains full cost and count permanently. A pending attempt is evidence of a consumed reservation, not permission to retry.
-5. Observed billable upper-bound violation: set persistent stopped=1, alert via safe diagnostic and return controlled failure. Fail closed if unable to persist stop; take service out of paid mode. Do not repair by reducing history, refunding, or recreating DB. Price/model/config changes require explicit review and a verified conservative bound; no silent change of fixed cost during evaluation.
+5. Observed billable upper-bound violation: set persistent stopped=1, alert via safe diagnostic and return controlled failure. Persist an owner-protected billing-stop marker beside the ledger as a fallback and block all in-process storage instances. If neither write can persist, take the service out of paid mode and use the explicit restart and recovery gate in [development operations](DEVELOPMENT.md#billing-stop-recovery). Do not repair by reducing history, refunding, or recreating DB. Price/model/config changes require explicit review and a verified conservative bound; no silent change of fixed cost during evaluation.
 
 ## Observability without aggregation service
 Use structlog event `privacy_request_blocked` with IDs, duration, status, llm_called=false and cost_usd=0. No matched text or blocked transcript. Derive counts from existing JSON logs and rows with SQLite tools, not a metrics table/API. Invalid provider output retains full reservation; do not store rejected raw answer. Pending/error outcomes and missing usage are not success or zero billed cost.
@@ -89,4 +98,4 @@ Link attempts and audit records by request_id; no FK from attempts to audit beca
 No database has been deployed. Schema and transaction policy require implementation tests before release.
 
 ## Owner operations
-Persistent host path: `/opt/ai-candidate-agent/data/agent.db` (proposed); inspect with `sqlite3 -readonly`. Use `ops purge-audit --evaluation-closed-at <UTC-ISO8601>` to assign the closure + 7 day deadline to records when the actual closure is known, and delete due transcripts. Until closure is known, purge_after_ms may be NULL; owner records closure and schedules a manual cleanup by the deadline, including backups. Reject future closure timestamps and do not extend an existing deadline. Stop evaluation access at closure via revocation. No accounting or credential rows are removed by transcript purge. Verify secure disposal limitations and WAL/backups.
+Persistent host path (proposed) is `/opt/ai-candidate-agent/data/agent.db`. Inspect with `sqlite3 -readonly`. At closure, the owner runs `ops purge-audit --evaluation-closed-at <UTC-ISO8601>` with the actual closure time. The ledger commits closure and its deadline before transcript cleanup. Closure blocks authenticated admissions, new reservations and token issuance. Further runs can shorten the stored deadline and can delete due transcripts even after a previous cleanup failed. Reject future closure timestamps. The owner performs cleanup by the seven-day deadline, including controlled backups. Accounting and credential rows remain. Follow the [development operations](DEVELOPMENT.md#offline-owner-cli) for secure disposal and WAL handling.

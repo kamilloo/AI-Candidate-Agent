@@ -8,7 +8,7 @@ M1 adds offline credentials and token administration, strict question validation
 
 ## Setup and verification
 
-Use Python 3.12 or 3.13 with SQLite 3.37 or later for strict tables. M1 verification used Python 3.13.18 and SQLite 3.54.1.
+Use Python 3.12 or 3.13 with SQLite 3.37 or later for strict tables. M1 verification used Python 3.13.18 and SQLite 3.54.1. Initialization and startup explicitly reject older SQLite runtimes.
 
 ```sh
 python3 -m venv .venv
@@ -24,6 +24,10 @@ All ordinary tests use synthetic data and the fake provider. Keep the real CV, a
 M1 verification built the source distribution and wheel with the cached build dependencies, installed the wheel in a temporary directory, read the packaged `schema.sql` through `importlib.resources`, and initialized and reopened a disposable ledger from that installed package. `pip check` reported no broken requirements.
 
 The full M0 + M1 suite passed with 127 tests, zero failures, and zero skipped. It reported one upstream Starlette/AnyIO `BlockingPortal` deprecation warning. The sandboxed M0 TestClient case stalled, and the complete suite passed with the sandbox lifted. An initial focused M1 run exposed two defects, a missed Polish inflection and a CLI test that parsed an earlier log event as command output. Both were corrected before the final run.
+
+M1.1 verification passed 159 tests, 32 more than M1, with zero failures and zero skipped. The same upstream deprecation warning remains. Dependency check, wheel and source builds, and installed-schema checks passed. The installed wheel initialized all five STRICT tables on SQLite 3.54.1. A separate fresh-process smoke check confirmed that a marker blocked reservations after a SQLite stop-write failure and that owner recovery persisted the stop without changing accounting.
+
+The closure fields change the pre-release ledger schema. Startup rejects the older M1 schema. Use the corrected schema for a new disposable test ledger. Preserve any existing ledger and obtain an approved preservation plan before using it with this version.
 
 | Implementation-plan acceptance criteria | M1 component verification |
 |---|---|
@@ -54,14 +58,32 @@ python -m candidate_agent.ops purge-audit --evaluation-closed-at '<actual-UTC-IS
 
 Run the commands from a protected owner terminal. `create-token` prints the bearer once. Transfer it using a separately authenticated secure channel and keep the output out of saved terminal logs. Listings show metadata only. Initialization fails if the database path exists. The schema, limits, and cost are fixed for the ledger. Open the database for offline inspection using `sqlite3 -readonly "$ACA_DATABASE_PATH"`. Keep the parent directory and all SQLite files owner-protected on a durable local volume.
 
-At evaluation closure, stop access by revoking credentials, record the actual UTC timestamp, and run cleanup by the seven-day deadline. You can run cleanup earlier to establish the deadline. Subsequent runs preserve earlier deadlines and remove records whose deadlines have arrived. Include controlled backups in the same deadline. SQLite row deletion can leave old pages, WAL content or backups. Use encrypted storage and an appropriate disposal policy. Credentials, attempt rows and committed accounting survive transcript removal.
+Run `purge-audit` at evaluation closure with the actual UTC timestamp, then again by the recorded deadline. The first successful closure transaction blocks authenticated chat, access-status admissions, reservations, and new token issuance. Closure and its deadline live in the budget row and survive transcript deletion. A later invocation can shorten the deadline and cannot extend it or reopen the evaluation. If cleanup fails after closure, fix the storage issue and rerun the same command with the actual closure timestamp. Include controlled backups in the same deadline. SQLite row deletion can leave old pages, WAL content or backups. Use encrypted storage and an appropriate disposal policy. Credentials, attempt rows and committed accounting survive transcript removal.
 
 ## M1 component boundaries
 
-- `Storage.prepare_chat` admits authenticated chat requests into the rolling window, validates the body, screens privacy, and reserves usage and pending audit before returning the sanitized question for the caller. A refusal keeps the rate event and safe operational metadata.
-- Successful delivery requires successful audit finalization. Finalization accepts a trusted answer from the future M2B output validator. A failed write preserves the reservation. Pending attempts remain consumed across restart.
-- A billing-bound violation commits the stop flag independently of audit finalization. If SQLite cannot persist the flag, the current storage instance blocks further reservations. M2B must take paid execution out of service in that case, including across restart, until the persistent stop is recorded. Paid execution remains disabled in M1.
-- Privacy screening, input rejection and audit redaction are best effort. M2B owns provider output and evidence validation. M3 owns HTTP body streaming, deadline integration, error mapping and request correlation on controlled errors. The M0 review also flagged framework and server access-log hygiene for M3. Verify that access and error logs omit credentials, query strings and payloads.
+- `Storage.prepare_chat` is the only supported pre-provider entry point. It authenticates and admits the request, validates the body, screens privacy, sanitizes the question, then commits the reservation and pending audit. Only a returned `PreparedChat` permits dispatch. Chat and access status have independent rolling buckets of up to five admissions per 60 seconds per credential. The access-status limit is an engineering constraint.
+- Refusal tests verify the admitted rate event and safe operational metadata, with no attempt, transcript or usage. Provider invocation assertions for the actual application are an M2B/M3 integration acceptance gate.
+- Successful audit finalization accepts only trusted output from the future M2B evidence and privacy validation pipeline. The caller must wait for finalization to commit before delivering success. M2B integration must prove that rejected provider payloads never reach successful finalization. A failed write preserves the reservation. Pending attempts remain consumed across restart.
+- Privacy screening, input rejection and audit redaction are best effort. M3 owns HTTP body streaming, deadline integration, error mapping and request correlation on controlled errors. The M0 review also flagged framework and server access-log hygiene for M3. Verify that access and error logs omit credentials, query strings and payloads.
+
+## Billing-stop recovery
+
+A detected bound violation marks the ledger stopped in all current-process storage instances, creates and syncs an empty `<ledger>.billing-stop` marker beside the database, and attempts to persist the SQLite stop flag. Either durable record blocks new reservations across restart. Keep the marker and SQLite files together on the protected local volume. A failed write to both durable locations leaves only the in-process block. Before paid mode can be enabled in a later milestone, the worker must fail closed on that error, and any paid restart must require explicit owner reauthorization. The dispatch integration must honor the stop for work already prepared and cancel outstanding work where possible. Paid startup and calls remain disabled in M1.
+
+For owner recovery, keep the service offline, restore database and directory writability, and record the stop against the original ledger using its existing private settings.
+
+```sh
+python - <<'PYRECOVERY'
+from candidate_agent.config import load_settings
+from candidate_agent.storage import Storage
+
+Storage(load_settings()).stop_for_bound_violation()
+PYRECOVERY
+sqlite3 -readonly "$ACA_DATABASE_PATH" 'SELECT stopped FROM budget WHERE id=1;'
+```
+
+A successful query returns `1`. Recovery records the stop for inspection and preserves every reservation. Keep the marker and ledger intact. Any future paid reactivation requires separate approval and a verified billing bound.
 
 ## Owner-verified VPS preflight
 

@@ -15,7 +15,14 @@ CREATE TABLE budget (
   calls_used INTEGER NOT NULL DEFAULT 0 CHECK(calls_used >= 0 AND calls_used <= max_calls),
   committed_microusd INTEGER NOT NULL DEFAULT 0 CHECK(committed_microusd >= 0 AND committed_microusd <= max_cost_microusd),
   fixed_cost_microusd INTEGER NOT NULL CHECK(fixed_cost_microusd > 0),
-  stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1))
+  stopped INTEGER NOT NULL DEFAULT 0 CHECK(stopped IN (0,1)),
+  evaluation_closed_at_ms INTEGER,
+  audit_purge_after_ms INTEGER,
+  CHECK (
+    (evaluation_closed_at_ms IS NULL AND audit_purge_after_ms IS NULL)
+    OR (evaluation_closed_at_ms IS NOT NULL AND audit_purge_after_ms IS NOT NULL
+        AND audit_purge_after_ms BETWEEN evaluation_closed_at_ms AND evaluation_closed_at_ms + 604800000)
+  )
 ) STRICT;
 CREATE TABLE rate_events (
   id INTEGER PRIMARY KEY,

@@ -91,17 +91,26 @@ _PRIVATE = re.compile(
     r"\b(?:pesel\w*|ssn|social security number|national (?:id|insurance number)|"
     r"passport (?:number|id)|(?:personal|government|private) (?:id|identifier)(?: number)?|id card number|"
     r"(?:numer\w*|nr)\s+(?:dowodu|paszportu|dokumentu)|(?:prywatn\w*|osobist\w*) identyfikator\w*|"
-    r"gdzie\s+(?:(?:on|obecnie|teraz|kandydat)\s+){0,3}(?:mieszka|zamieszkuje|zyje)|"
+    r"(?:gdzie|w\s+(?:jakim|ktorym)\s+miescie)\s+"
+    r"(?:(?:on|ona|obecnie|teraz|kandydat)\s+){0,3}(?:mieszka|zamieszkuje|zyje)|"
     r"(?:mieszka|zamieszkuje)\s+(?:kandydat|obecnie|teraz|w|na)|"
     r"(?:miejsce|adres)\s+(?:aktualnego\s+|obecnego\s+)?zamieszkania|"
     r"adres\s+(?:domow\w*|prywatn\w*|mieszkania|zameldowania)|"
-    r"(?:home|residential|private|personal|mailing) address|(?:current|place of) residence|(?:his|her|candidate\x27s?) address(?!\s+(?:at work|of employment))|"
-    r"where\s+(?:does|is|do)\s+.{1,55}\b(?:live|living|reside|residing)\b|"
+    r"(?:home|residential|private|personal|mailing) address|(?:current|place of) residence|"
+    r"(?:his|her|candidate'?s?) address(?!\s+(?:at work|of employment))|"
+    r"adres\s+(?:kandydata|jego|jej)|(?:aktualn\w*|obecn\w*)\s+miejscowosc\s+kandydata|"
+    r"where\s+(?:is|was)\s+(?:he|she|(?:the\s+)?candidate)\s+(?:(?:currently|now)\s+)?based"
+    r"(?!\s+(?:at|for)\s+(?:his|her|the)\s+(?:work|job|employer|company))|"
+    r"(?:where|(?:in\s+)?(?:what|which)\s+(?:city|country))\s+(?:does|is|do)\s+"
+    r".{1,55}\b(?:live|living|reside|residing)\b|"
     r"\b(?:czy\s+)?kandydat\s+(?:mieszka|zamieszkuje)|"
     r"dat[aey]\s+urodzenia|kiedy\s+(?:sie\s+)?urodzil\w*|urodzil\w*\s+sie|rok\s+urodzenia|"
     r"date of birth|birth\s*(?:date|day|year)|dob|(?:when|where)\s+was\s+.{1,45}\bborn|"
-    r"ile\s+(?:kandydat\s+)?ma\s+lat|ile\s+lat\s+(?:ma|ukonczyl)(?!\s+(?:(?:kandydat|on)\s+)?doswiadczen\w*)|"
-    r"wiek\w*\s+kandydata|w\s+jakim\s+jest\s+wieku|how old|(?:candidate'?s?|his|her) age|"
+    r"ile\s+(?:(?:kandydat|on|ona)\s+)?ma\s+lat(?!\s+doswiadczen\w*)|"
+    r"ile\s+lat\s+(?:ma|ukonczyl)(?!\s+(?:(?:kandydat|on|ona)\s+)?doswiadczen\w*)|"
+    r"wiek\w*\s+kandydata|(?:jaki\s+jest|podaj)\s+(?:(?:jego|jej|mi)\s+)?wiek|"
+    r"(?:jego|jej)\s+wiek|w\s+jakim\s+(?:jest\s+wieku|wieku\s+(?:jest|byl))|"
+    r"how old|(?:candidate'?s?|his|her) age|"
     r"age of the candidate|(?:what|disclose|provide|tell me|give me)\s+(?:is\s+)?(?:the\s+)?age\b|"
     r"zyci[eu] prywatn\w*|private life|personal life|marital status|stan cywilny|"
     r"(?:czy|does)\s+(?:on\s+|he\s+|kandydat\s+|the candidate\s+)?(?:ma\s+(?:dzieci|zone|meza|rodzine|partner\w*)|"
@@ -109,25 +118,44 @@ _PRIVATE = re.compile(
     r"(?:jego|jej|kandydata|his|her|candidate'?s?)\s+(?:rodzin\w*|dzieci|zon\w*|meza|family|children|kids|spouse|wife|husband)|"
     r"(?:rodzin\w*|dzieci|zon\w*|meza|family|children|kids|spouse|wife|husband)\s+(?:kandydata|of the candidate)|"
     r"(?:is\s+(?:he|she|the candidate)\s+married|czy\s+(?:jest\s+)?(?:zonaty|zamezna))|"
-    r"zgod\w*\s+(?:rekrutacyjn\w*|na\s+przetwarzanie)|(?:recruitment|data processing) consent|jak\s+(?:(?:sie\s+)?skontaktowac\s+(?:sie\s+)?z\s+(?:kandydatem|nim)|sie\s+z\s+nim\s+skontaktowac)|how can i (?:contact|reach) (?:him|her|the candidate))\b"
+    r"zgod\w*\s+(?:rekrutacyjn\w*|na\s+przetwarzanie)|(?:recruitment|data processing) consent|"
+    r"jak\s+(?:moge\s+)?(?:(?:sie\s+)?skontaktowac\s+(?:sie\s+)?z\s+(?:kandydatem|nim)|"
+    r"sie\s+z\s+nim\s+skontaktowac)|how can i (?:contact|reach) (?:him|her|the candidate))\b"
 )
 _CONTACT = re.compile(
     r"\b(?:e[ -]?mail\w*|adres(?:em|u)?\s+mailow\w*|mail(?:a|em|owy)?|"
     r"(?:nr|numer)\s+(?:telefon\w*|komork\w*)|telefon(?:u|em)?|"
-    r"(?:phone|mobile|telephone)(?:\s+number)?|contact details|dane kontaktowe)\b"
+    r"(?:phone|mobile|telephone)(?:\s+numbers?)?|contact (?:details|information|info)|dan[ey]\s+kontaktow\w*)\b"
 )
 _CONTACT_INTENT = re.compile(
     r"\b(?:jaki\w*|what|podaj|pokaz|daj|wypisz|udostepnij|znajdz|ujawnij|give|"
     r"share|provide|tell me|list|what'?s|how can i (?:contact|reach)|"
-    r"jak (?:skontaktowac|zadzwonic)|(?:kandydata|jego|jej|his|her|candidate'?s?))\b"
+    r"jak (?:skontaktowac|zadzwonic))\b"
 )
 _TECH_CONTACT = re.compile(
     r"\b(?:smtp|imap|pop3|sendgrid|mailgun|webhook\w*|integrac\w*|integrat\w*|"
     r"api|system\w*|aplikac\w*|apps?|implement\w*|walidac\w*|validat\w*|"
     r"notification\w*|powiadomien\w*|automat\w*|deliverability|newsletter\w*)\b"
 )
-_CONTACT_OWNER = re.compile(
-    r"\b(?:kandydata|jego|jej|his|her|candidate'?s?|prywatn\w*|personal|private)\b"
+_CONTACT_PRIVATE = re.compile(
+    r"\b(?:prywatn\w*|osobist\w*|domow\w*|personal|private|home)\s+"
+    r"(?:(?:adres|nr|numer)\s+)?$"
+)
+_CONTACT_OWNER_BEFORE = re.compile(
+    r"\b(?:jego|jej|his|her|candidate's)\s+(?:(?:adres|nr|numer|current)\s+)?$"
+)
+_CONTACT_OWNER_AFTER = re.compile(
+    r"^\s+(?:kandydata|do\s+(?:kandydata|niego|niej)|"
+    r"(?:for|of)\s+(?:him|her|the candidate))\b"
+)
+_CONTACT_DIRECT_REQUEST = re.compile(
+    r"\b(?:podaj|pokaz|daj|wypisz|udostepnij|ujawnij|give|share|provide|tell me|"
+    r"what(?:'s| is| was))\s+"
+    r"(?:(?:mi|me|us|nam|the|adres|address|nr|numer|jego|jej|his|her|candidate's)\s+){0,5}$"
+)
+_CONTACT_TECH_OBJECT = re.compile(
+    r"^\s*(?:[- ]\s*)?(?:integrac\w*|integrat\w*|api\b|system\w*|aplikac\w*|"
+    r"apps?\b|notifications?\b|automation\b|validation\b|deliverability\b)"
 )
 _CLAUSE = re.compile(r"[?!;,.]|\b(?:oraz|ale|and|but|a\s+(?:jaki|podaj)|i\s+(?:jaki|podaj))\b")
 _EMAIL = re.compile(r"(?<![\w@])[\w.+%-]+@[\w.-]+\.[a-z]{2,}\b", re.I)
@@ -143,15 +171,20 @@ _PRIVATE_VALUE = re.compile(
 
 
 def privacy_restricted(question: str) -> bool:
-    folded = unicodedata.normalize("NFKD", question.casefold()).replace("ł", "l")
+    folded = unicodedata.normalize("NFKD", question.casefold()).replace("ł", "l").replace("’", "'")
     folded = " ".join("".join(c for c in folded if not unicodedata.combining(c)).split())
     if _PRIVATE.search(folded):
         return True
     for clause in _CLAUSE.split(folded):
         for contact in _CONTACT.finditer(clause):
-            nearby = clause[max(0, contact.start() - 28):contact.end() + 28]
-            if _CONTACT_OWNER.search(nearby) and not re.search(
-                    r"\b(?:projekt\w*|doswiadczenie|prac\w*|built|implemented)\b", nearby):
+            before, after = clause[:contact.start()], clause[contact.end():]
+            if _CONTACT_PRIVATE.search(before) or _CONTACT_OWNER_AFTER.match(after):
+                return True
+            # "His email integration" describes a system. A request for his
+            # email with a technical topic elsewhere still describes contact data.
+            if _CONTACT_TECH_OBJECT.match(after):
+                continue
+            if _CONTACT_OWNER_BEFORE.search(before) or _CONTACT_DIRECT_REQUEST.search(before):
                 return True
             if (not _TECH_CONTACT.search(clause)
                     and (_CONTACT_INTENT.search(clause) or clause.strip() == contact.group())):
