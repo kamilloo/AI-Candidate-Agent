@@ -13,6 +13,7 @@ candidate.yaml
 *.sqlite-*
 *.sqlite3
 *.sqlite3-*
+*.billing-stop
 *.log
 /data/*
 !/data/candidate.example.yaml

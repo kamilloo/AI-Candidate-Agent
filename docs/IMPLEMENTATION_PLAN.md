@@ -96,7 +96,7 @@ tests/
 ```
 
 ## Release gates and scope freeze
-No application code has been implemented or tested. P0 mandatory functional, validation, security, usage, observability and deployment controls remain. No dashboard, owner web credential, admin API, dynamic refunds, CI expansion, load tests, extra provider, distributed tracing, separate evaluation runner, or frontend build system. Host capabilities, exact model, pricing/billable bounds, actual activation/issuance and cleanup execution remain release inputs. The access summary is retained as a minimal authenticated route; independent 5/min access bucket remains a proposed implementation detail for final review, not a customer requirement. No GitHub writes until documentation approval.
+No application code has been implemented or tested. P0 mandatory functional, validation, security, usage, observability and deployment controls remain. No dashboard, owner web credential, admin API, dynamic refunds, CI expansion, load tests, extra provider, distributed tracing, separate evaluation runner, or frontend build system. Host capabilities, exact model, pricing/billable bounds, actual activation/issuance and cleanup execution remain release inputs. The access summary is retained as a minimal authenticated route; the independent 5/min access-status bucket is an engineering constraint. No GitHub writes until documentation approval.
 
 ## Owner runbook (proposed commands, not implemented)
 
@@ -111,7 +111,7 @@ docker compose logs -f --tail=100 agent
 sqlite3 -readonly /opt/ai-candidate-agent/data/agent.db
 ```
 
-Token printed once to owner terminal, never logs; secure transfer separately. No restart, no automatic issuance, no global reset. `list-tokens` shows metadata only. At evaluation closure revoke credentials; record actual UTC closure and run `ops purge-audit --evaluation-closed-at <UTC-ISO8601>` within the seven-day period and again by the deadline. Owner schedules cleanup manually; include controlled backups. No new scheduler needed.
+Token printed once to owner terminal, never logs; secure transfer separately. No restart, no automatic issuance, no global reset. `list-tokens` shows metadata only. At evaluation closure record the actual UTC closure and run `ops purge-audit --evaluation-closed-at <UTC-ISO8601>` to close access and establish the deadline. Run it again by the deadline. Owner schedules cleanup manually; include controlled backups. No new scheduler needed.
 
 ```sql
 SELECT request_id, credential_id, question, answer, status FROM question_audit ORDER BY created_at_ms DESC LIMIT 20;
