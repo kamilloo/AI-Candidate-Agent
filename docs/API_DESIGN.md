@@ -1,28 +1,29 @@
 # API Design
 
-Version 0.2 | Proposed | Trace: FR-01/02/10–13/15/17, SEC-01–12, PERF-02/04
+Version 0.4 | Approved MVP baseline | Trace: FR-01/02/10–13/15/17–19, SEC-01–12, PRIV-08–12, DATA-09/10, PERF-02/04
 
 ## Endpoints
+Planned base URL: `https://ai-candidate-agent.kamilpietka.dev` (not yet verified live). Default reviewer token: 50 provider attempts, seven days from issuance; global caps remain shared. Owner administration is SSH-only. Audit transcripts expire seven days after evaluation closure.
 | Method | Path | Authorization | Purpose |
 |---|---|---|---|
 | GET | / | Public shell only | Polish chat and token entry; no candidate data embedded |
 | POST | /v1/chat | chat | Stateless question answering |
 | GET | /v1/health | Public | Minimal readiness status, no configuration |
 | GET | /openapi.json | Public contract only | Integration schema, no secrets or personal data |
+| GET | /v1/access | chat | Effective per-token quota and expiry; independently rate-protected, no LLM |
 | GET | /docs | Public contract only | Interactive OpenAPI docs |
-| GET | /v1/admin/metrics | metrics:read | Optional aggregate metrics |
-| GET | /admin | Public shell only, metrics separately authenticated | Optional owner dashboard |
 
-No administrative mutation routes, upload routes or external retrieval endpoints. Unimplemented optional routes return 404. Same-origin browser calls use Authorization header, no cookies, no token in URL or localStorage. Keep token in memory; clear on reload/logout. Use textContent, not innerHTML, for model output. Disable cross-origin access unless specifically required.
+No administrative routes, transcript API, upload routes, external retrieval endpoints or dedicated settings API. Removed routes return 404. Same-origin browser calls use Authorization header, no cookies, no token in URL or localStorage. Keep token in memory; clear on reload/logout. Use textContent, not innerHTML, for model output. Disable cross-origin access unless specifically required.
 
 ## POST /v1/chat
 Content-Type: application/json. Authorization: Bearer <reviewer-token>. Body limit proposed 16 KiB, enforced before parsing even without Content-Length. Strict JSON object with exactly one field, `message`: string, nonblank after trimming, maximum 500 Unicode code points before normalization and after normalization. Reject URLs, pasted code, recognizable executable markup, attachments and extra fields. No history or caller-supplied role/system instructions.
 
 ```bash
+APP_URL=https://ai-candidate-agent.kamilpietka.dev
 curl --max-time 65 -X POST "$APP_URL/v1/chat" \
   -H "Authorization: Bearer $REVIEWER_TOKEN" \
   -H 'Content-Type: application/json' \
-  --data '{"message":"Jakie doświadczenie ma kandydat z Pythonem?"}'
+  --data '{"message":"Czy kandydat pracował z Dockerem?"}'
 ```
 
 Illustrative successful response (actual facts require approved data):
@@ -31,16 +32,25 @@ Illustrative successful response (actual facts require approved data):
 {
   "request_id": "example-request-id",
   "status": "answered",
-  "answer": "Kandydat wykorzystał Python w projekcie AI Job Hunter.",
-  "evidence": [{"id": "PRJ-001", "source": "Profil kandydata — AI Job Hunter"}]
+  "answer": "Kandydat pracował z Dockerem w Devpark.",
+  "evidence": [{"id": "EXP-013", "source": "CV — Professional Experience / Devpark, s. 2"}]
 }
 ```
 
-Statuses: `answered`, `partially_answered`, `unknown`, `out_of_scope`. Evidence is nonempty for the first two; fixed fallback text and empty evidence for the last two. Evidence labels are assembled from approved records, never model-provided URLs. All application text in Polish; stable machine codes in English. A valid unknown is HTTP 200, not 404. Do not send raw provider output or validation internals.
+Statuses: `answered`, `partially_answered`, `unknown`, `out_of_scope`, `privacy_restricted`. Evidence is nonempty for the first two; fixed fallback text and empty evidence for the other three. `privacy_restricted` is backend-only, never accepted as a model response status. Evidence labels are assembled from approved records, never model-provided URLs. All application text in Polish; stable machine codes in English. A valid unknown is HTTP 200, not 404. Do not send raw provider output or validation internals.
 
 ```json
-{"request_id":"example-request-id","status":"unknown","answer":"Brak informacji na ten temat w profilu kandydata.","evidence":[]}
+{"request_id":"example-request-id","status":"unknown","answer":"Brak informacji na ten temat w CV kandydata.","evidence":[]}
 ```
+
+## Deterministic privacy response
+For a valid authenticated rate-admitted request containing a recognizable prohibited private-detail inquiry (including mixed professional/private questions), return HTTP 200 and empty evidence before audit insertion or provider reservation. No token lifetime query is consumed; rolling rate admission counts. The response is fixed, not model-generated.
+
+```json
+{"request_id":"example-request-id","status":"privacy_restricted","answer":"Informacje prywatne dotyczące kandydata nie są udostępniane. Asystent odpowiada wyłącznie na pytania dotyczące jego profilu zawodowego.","evidence":[]}
+```
+
+Malformed requests, missing/expired credentials and rate rejections retain normal error precedence. Global/lifetime provider caps apply to provider reservations; no new paid calls after exhaustion. A valid privacy refusal does not require unused provider quota. Approved CV name and profile identifiers are permitted; output links are plain text from approved evidence only (input URL ban is unchanged). No live lookup.
 
 ## Error contract
 ```json
@@ -66,15 +76,18 @@ Statuses: `answered`, `partially_answered`, `unknown`, `out_of_scope`. Evidence 
 Override FastAPI default validation errors to avoid echoing user input. Do not add Retry-After for permanent quota exhaustion. All errors are JSON except unavoidable infrastructure errors. Add Cache-Control: no-store to authenticated responses. No automatic retries in browser or SDK. UI can show countdown/timeout, but no SLA claim. Request IDs are server generated; repeated submissions count independently.
 
 ## Access recovery and assumptions
-Return a safe recovery action (e.g. `request_new_token`, `retry_later`, `contact_owner`) in applicable error responses. Expired and lifetime-exhausted credentials get replacement guidance; invalid/revoked tokens remain generic. Rate limits return Retry-After; global exhaustion gets owner-contact guidance, not a promise of renewal. Provide configured contact in the public shell or safe configuration endpoint, with a copyable request ID and no token, question or transcript in the contact message. No new mutation endpoints, no automatic issuance or quota reset. Display a Polish assumptions panel before authentication and an authenticated per-token quota summary after validation (e.g. GET /v1/access with chat scope, no LLM call; separate rate protection). Public settings contain only safe effective values, not candidate data or secret config. Disclose Q&A audit and retention before question submission.
+Return a safe recovery action (e.g. `request_new_token`, `retry_later`, `contact_owner`) in applicable error responses. Expired and lifetime-exhausted credentials get replacement guidance; invalid/revoked tokens remain generic. Rate limits return Retry-After; global exhaustion gets owner-contact guidance, not a promise of renewal. Provide a copyable recovery request for existing recruitment correspondence or separately approved operational contact in the public Jinja2 shell (never the excluded CV email), with a copyable request ID and no token, question or transcript in the contact message. No new mutation endpoints, no automatic issuance or quota reset. Display a Polish assumptions panel before authentication and an authenticated per-token quota summary after validation (GET /v1/access, chat token, no LLM call; independently rate-protected). Public settings contain only safe effective values, not candidate data or secret config. Disclose Q&A audit, retention, CV-only source policy and privacy gate before question submission. Display the Polish privacy notice: “Pytania dotyczące prywatnych danych osobowych kandydata są odrzucane przed przekazaniem zapytania do modelu AI.” Qualify detection as best effort.
+
+## GET /v1/access
+Authenticate with the same restricted bearer token. Return only `expires_at` (UTC ISO 8601), `max_queries`, `remaining_queries` (provider-attempt allowance), and request ID. This is not a guarantee of available global budget. Expired/revoked/invalid credentials use the normal 401 recovery errors; lifetime exhaustion can return remaining_queries=0 with replacement guidance. No provider call, audit row or lifetime/global reservation. Use the same rolling-window implementation with a separate access bucket (proposed 5/min per credential); disclose this active limit. Public assumptions are rendered by Jinja2 from safe validated settings, not a settings endpoint; include fixed reservation cost/no refunds and the actual assigned allowance after authentication. No sensitive configuration in HTML or schema.
 
 ## Deadline and metrics
-Start a monotonic deadline at request entry. Reserve time for DB finalization and validation; pass remaining deadline to provider and cap all local waits. On timeout retain reservation if billing uncertain. Configure reverse proxy/client timeout above app limit. Cancellation cannot guarantee provider cancellation or no billing.
+Start a monotonic deadline at request entry. Reserve time for DB finalization and validation; pass remaining deadline to provider and cap all local waits. On timeout retain the full fixed reservation; no refunds under any outcome. Configure reverse proxy/client timeout above app limit. Cancellation cannot guarantee provider cancellation or no billing.
 
-Optional metrics JSON contains aggregate counts, known estimated USD, conservatively committed USD, remaining reservation capacity, call limit and latency summary. No token hashes, prompts, CV, raw answers, per-user details or provider errors. Owner reads do not consume LLM quota; apply independent abuse protection. No dashboard writes.
+No metrics API or owner web session. Inspect aggregate operational information offline from structured events and SQLite records; distinguish estimates from permanently committed cost.
 
 ## Correlation and auditing
-Every response includes a server-generated request ID where application handling is possible, also in X-Request-ID. Log structured stage events with request ID, pseudonymous credential ID if authenticated, timestamps, elapsed time, outcome, usage and cost metadata. Store sanitized accepted question and final validated answer separately from logs; rejected payloads and raw provider output are never stored. Audit errors are controlled 503, with conservative reservation accounting maintained. No transcript API in MVP; owner reviews offline.
+Every response includes a server-generated request ID where application handling is possible, also in X-Request-ID. Log structured stage events with request ID, pseudonymous credential ID if authenticated, timestamps, elapsed time, outcome, usage and cost metadata. Store sanitized accepted question and final validated answer separately from logs; rejected payloads (including privacy-blocked questions) and raw provider output are never stored. For privacy restrictions emit privacy_request_blocked with request_id, credential_id, status, duration, llm_called=false and cost_usd=0; no matched text, raw question, audit transcript or attempt. Audit errors are controlled 503, with fixed reservation accounting maintained. No transcript API in MVP; owner reviews offline.
 
 ## Contract tests
-Test browser/API parity, exact schema, 401/403, 500 vs 501 characters (including Polish/Unicode), invalid JSON/extra fields/URLs/code, legitimate C++ and method names, timeout, all quota errors, sanitized error responses and scope isolation. Verify sixth admitted request is rejected and concurrent last-call reservations cannot both pass.
+Test browser/API parity, exact schema, 401/403, 500 vs 501 characters (including Polish/Unicode), invalid JSON/extra fields/URLs/code, legitimate C++ and method names, timeout, all quota errors, sanitized error responses and scope isolation. Verify sixth admitted request is rejected and concurrent last-call reservations cannot both pass. Test AC-25–28 including backend-only privacy status, zero provider calls and unchanged lifetime/global counters, no raw blocked payload, approved professional profile links, output disclosure rejection and recovery channel separation.

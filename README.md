@@ -9,7 +9,7 @@ The project is developed as part of the Forward Deployed Engineer recruitment as
 ## Project goals
 
 - Provide a browser-based chat and documented REST API.
-- Generate factually grounded answers using approved candidate information.
+- Generate factually grounded answers using only the approved official CV.
 - Explicitly communicate uncertainty and undocumented experience.
 - Enforce authentication, access expiration, query quotas and LLM spending limits.
 - Mitigate prompt injection and unauthorized data disclosure.
@@ -25,19 +25,19 @@ The project is developed as part of the Forward Deployed Engineer recruitment as
 - Verification before delivery.
 - Transparent engineering trade-offs.
 
-## Proposed technology stack
+## Approved MVP technology stack
 
 | Component | Technology |
 |---|---|
 | Backend | Python, FastAPI |
-| Data validation | Pydantic |
+| Data validation and settings | Pydantic, Pydantic Settings |
 | Persistence | SQLite |
-| Knowledge base | YAML |
-| LLM | Gemini — model selection pending |
-| Frontend | HTML, CSS, JavaScript |
-| Observability | Structured JSON logging |
+| Knowledge base | Private YAML, PyYAML |
+| LLM | Google Gen AI SDK — exact model and billing bound pending |
+| Frontend | Jinja2, HTML, CSS, JavaScript |
+| Observability | structlog JSON events, protected SQLite audit |
 | Testing | pytest |
-| Deployment | Existing infrastructure |
+| Deployment | Existing VPS, Cloudflare, Caddy, Docker Compose |
 
 ## Operational constraints
 
@@ -47,6 +47,8 @@ The project is developed as part of the Forward Deployed Engineer recruitment as
 | Global LLM call limit | 100 |
 | Rate limit | 5 requests/minute per credential |
 | Reviewer access validity | 7 days |
+| Default provider-call quota per token | 50 |
+| Transcript retention | 7 days after evaluation closes |
 | Maximum question length | 500 characters |
 | Request timeout | 60 seconds |
 | Application language | Polish |
@@ -58,12 +60,16 @@ The project is developed as part of the Forward Deployed Engineer recruitment as
 - [API Design](docs/API_DESIGN.md)
 - [SQLite Design](docs/SQLITE_DESIGN.md)
 - [Security Design](docs/SECURITY_DESIGN.md)
+- [Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
+- [Final Decisions, Trade-offs and Scope Exclusions](docs/DECISIONS_AND_TRADEOFFS.md)
 
 ## Project status
 
-**Current stage: Requirements and architecture design.**
+**Current stage: Approved v1.4 MVP design baseline.**
 
-Application implementation, testing and deployment have not started.
+Implementation target: 255 minutes plus 45 minutes contingency. Planned deployment: https://ai-candidate-agent.kamilpietka.dev (not yet live). The actual CV, candidate profile, credentials and audit data remain outside public Git.
+
+Application implementation, runtime testing and deployment have not started. AGENTS.md is the next preparatory step.
 
 ## Related project
 
