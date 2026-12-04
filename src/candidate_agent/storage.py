@@ -1,0 +1,433 @@
+"""Transactional SQLite credentials, permanent reservations and protected audit."""
+import hmac
+import json
+import os
+import sqlite3
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager, closing
+from dataclasses import dataclass, field
+from importlib.resources import files
+from pathlib import Path
+from threading import Event
+from time import monotonic_ns, time_ns
+from typing import Literal
+from uuid import UUID, uuid4
+
+from .config import Settings
+from .models import PrivacyRefusal
+from .observability import emit_control_event
+from .security import (
+    ControlError, generate_token, sanitize_audit, screen_question, token_digest,
+    validate_question,
+)
+
+DAY_MS = 86_400_000
+WINDOW_MS = 60_000
+BUCKET = Literal["chat", "access"]
+ANSWER_STATUSES = {"answered", "partially_answered", "unknown", "out_of_scope"}
+ATTEMPT_ERRORS = {
+    "timeout": "request_timeout",
+    "provider_error": "service_unavailable",
+    "invalid_output": "invalid_provider_response",
+    "cancelled": "service_unavailable",
+    "audit_error": "service_unavailable",
+    "bound_violation": "service_unavailable",
+}
+
+
+def utc_now_ms() -> int:
+    return time_ns() // 1_000_000
+
+
+def _schema() -> str:
+    return files("candidate_agent").joinpath("schema.sql").read_text(encoding="utf-8")
+
+
+def _schema_objects(db: sqlite3.Connection) -> list[tuple]:
+    return [tuple(row) for row in db.execute(
+        "SELECT type, name, tbl_name, sql FROM sqlite_schema "
+        "WHERE name NOT LIKE 'sqlite_%' ORDER BY name"
+    )]
+
+
+@dataclass(frozen=True)
+class Credential:
+    id: str
+    scope: str
+    activated_at_ms: int
+    expires_at_ms: int
+    revoked_at_ms: int | None
+    max_queries: int
+    queries_used: int
+
+    @property
+    def remaining_queries(self) -> int:
+        return self.max_queries - self.queries_used
+
+
+@dataclass(frozen=True)
+class IssuedCredential:
+    credential: Credential
+    token: str = field(repr=False)
+
+
+@dataclass(frozen=True)
+class Reservation:
+    id: str
+    request_id: str
+    credential_id: str
+    reserved_microusd: int
+
+
+@dataclass(frozen=True)
+class PreparedChat:
+    question: str = field(repr=False)
+    reservation: Reservation
+
+
+@dataclass(frozen=True)
+class ValidatedAnswer:
+    """Trusted M2B output after semantic, evidence and output privacy validation."""
+
+    status: Literal["answered", "partially_answered", "unknown", "out_of_scope"]
+    answer: str = field(repr=False)
+    evidence_ids: tuple[str, ...] = ()
+
+
+def _credential(row: sqlite3.Row) -> Credential:
+    return Credential(row["id"], row["scope"], row["activated_at_ms"],
+                      row["expires_at_ms"], row["revoked_at_ms"],
+                      row["max_queries"], row["queries_used"])
+
+
+class Storage:
+    """Validate persisted state at construction. Open only existing databases."""
+
+    def __init__(
+        self, settings: Settings, *, clock: Callable[[], int] = utc_now_ms,
+        busy_timeout_ms: int = 1000,
+    ) -> None:
+        if not 0 <= busy_timeout_ms <= 1000:
+            raise ValueError("Invalid SQLite busy timeout")
+        self.settings = settings
+        self.path = settings.database_path.resolve()
+        self.clock = clock
+        self.busy_timeout_ms = busy_timeout_ms
+        self._stop = Event()
+        with self._transaction("startup") as db:
+            with closing(sqlite3.connect(":memory:")) as expected:
+                expected.executescript(_schema())
+                schema_matches = _schema_objects(db) == _schema_objects(expected)
+            if (not schema_matches
+                    or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+                    or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
+                raise sqlite3.DatabaseError
+            self._check_accounting(db)
+
+    @classmethod
+    def initialize(cls, settings: Settings) -> None:
+        """Create a new mode-0600 ledger explicitly. Existing paths are untouched."""
+        if settings.fixed_cost_microusd is None:
+            raise ControlError("fixed_cost_required")
+        path = settings.database_path
+        started = monotonic_ns()
+        try:
+            fd = os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            os.close(fd)
+            with closing(sqlite3.connect(path.resolve().as_uri() + "?mode=rw", uri=True,
+                                         isolation_level=None, timeout=1)) as db:
+                db.execute("PRAGMA foreign_keys=ON")
+                if db.execute("PRAGMA journal_mode=WAL").fetchone()[0] != "wal":
+                    raise sqlite3.DatabaseError
+                db.execute("PRAGMA synchronous=FULL")
+                db.executescript("BEGIN IMMEDIATE;\n" + _schema())
+                db.execute(
+                    "INSERT INTO budget (id, max_calls, max_cost_microusd, fixed_cost_microusd) "
+                    "VALUES (1, ?, ?, ?)",
+                    (settings.global_max_calls, settings.global_max_cost_microusd,
+                     settings.fixed_cost_microusd),
+                )
+                db.commit()
+        except FileExistsError:
+            raise ControlError("database_already_exists") from None
+        except (OSError, sqlite3.Error):
+            emit_control_event("database_failure", started_ns=started, outcome="initialization")
+            raise ControlError("service_unavailable") from None
+
+    @contextmanager
+    def _transaction(self, operation: str, *, immediate: bool = True,
+                     request_id: str | None = None) -> Iterator[sqlite3.Connection]:
+        started = monotonic_ns()
+        try:
+            with closing(sqlite3.connect(
+                self.path.as_uri() + "?mode=rw", uri=True, isolation_level=None,
+                timeout=self.busy_timeout_ms / 1000,
+            )) as db:
+                db.row_factory = sqlite3.Row
+                db.execute("PRAGMA foreign_keys=ON")
+                db.execute("PRAGMA synchronous=FULL")
+                if db.execute("PRAGMA journal_mode").fetchone()[0] != "wal":
+                    raise sqlite3.DatabaseError
+                db.execute("BEGIN IMMEDIATE" if immediate else "BEGIN")
+                try:
+                    yield db
+                    db.commit()
+                except BaseException:
+                    db.rollback()
+                    raise
+        except (OSError, sqlite3.Error):
+            emit_control_event("database_failure", started_ns=started,
+                               outcome=operation, request_id=request_id)
+            raise ControlError("service_unavailable") from None
+
+    def _check_accounting(self, db: sqlite3.Connection) -> sqlite3.Row:
+        budget = db.execute("SELECT * FROM budget WHERE id=1").fetchone()
+        if budget is None:
+            raise sqlite3.DatabaseError
+        fixed_cost = budget["fixed_cost_microusd"]
+        totals = db.execute(
+            "SELECT count(*), coalesce(sum(reserved_microusd), 0), "
+            "count(*) FILTER (WHERE reserved_microusd != ?), "
+            "count(*) FILTER (WHERE outcome = 'bound_violation') FROM attempts",
+            (fixed_cost,),
+        ).fetchone()
+        if (budget["max_calls"] != self.settings.global_max_calls
+                or budget["max_cost_microusd"] != self.settings.global_max_cost_microusd
+                or not 0 < fixed_cost <= budget["max_cost_microusd"]
+                or self.settings.fixed_cost_microusd not in (None, fixed_cost)
+                or not 0 <= budget["calls_used"] <= budget["max_calls"]
+                or not 0 <= budget["committed_microusd"] <= budget["max_cost_microusd"]
+                or budget["stopped"] not in (0, 1)
+                or tuple(totals[:3]) != (budget["calls_used"], budget["committed_microusd"], 0)
+                or (totals[3] and not budget["stopped"])
+                or db.execute(
+                    "SELECT 1 FROM credentials c WHERE queries_used != "
+                    "(SELECT count(*) FROM attempts a WHERE a.credential_id=c.id) LIMIT 1"
+                ).fetchone() is not None):
+            raise sqlite3.DatabaseError
+        return budget
+
+    def create_token(self, *, valid_days: int | None = None,
+                     max_calls: int | None = None) -> IssuedCredential:
+        days = self.settings.token_valid_days if valid_days is None else valid_days
+        limit = self.settings.default_token_calls if max_calls is None else max_calls
+        if not 1 <= days <= 7 or not 0 <= limit <= self.settings.global_max_calls:
+            raise ControlError("invalid_token_options")
+        token = generate_token()
+        credential_id = str(uuid4())
+        with self._transaction("create_token") as db:
+            self._check_accounting(db)
+            now = self.clock()
+            credential = Credential(credential_id, "chat", now, now + days * DAY_MS,
+                                    None, limit, 0)
+            db.execute(
+                "INSERT INTO credentials (id, token_hash, activated_at_ms, expires_at_ms, "
+                "max_queries) VALUES (?, ?, ?, ?, ?)",
+                (credential_id, token_digest(token), now, credential.expires_at_ms, limit),
+            )
+        return IssuedCredential(credential, token)
+
+    def list_tokens(self) -> list[Credential]:
+        with self._transaction("list_tokens", immediate=False) as db:
+            return [_credential(row) for row in db.execute(
+                "SELECT id, scope, activated_at_ms, expires_at_ms, revoked_at_ms, "
+                "max_queries, queries_used FROM credentials ORDER BY activated_at_ms, id"
+            )]
+
+    def revoke_token(self, credential_id: str) -> None:
+        with self._transaction("revoke_token") as db:
+            changed = db.execute(
+                "UPDATE credentials SET revoked_at_ms=coalesce(revoked_at_ms, ?) WHERE id=?",
+                (self.clock(), credential_id),
+            ).rowcount
+            if changed != 1:
+                raise ControlError("invalid_credential")
+
+    @staticmethod
+    def _authenticate(db: sqlite3.Connection, token: str, now: int) -> Credential:
+        digest = token_digest(token)
+        row = db.execute("SELECT * FROM credentials WHERE token_hash=?", (digest,)).fetchone()
+        if (row is None or not hmac.compare_digest(row["token_hash"], digest)
+                or row["revoked_at_ms"] is not None or now < row["activated_at_ms"]):
+            raise ControlError("invalid_credential")
+        if now >= row["expires_at_ms"]:
+            raise ControlError("credential_expired")
+        if row["scope"] != "chat":
+            raise ControlError("insufficient_scope")
+        return _credential(row)
+
+    def authenticate(self, token: str, *, request_id: str | None = None) -> Credential:
+        started = monotonic_ns()
+        try:
+            with self._transaction("authentication", immediate=False, request_id=request_id) as db:
+                credential = self._authenticate(db, token, self.clock())
+        except ControlError as exc:
+            emit_control_event("authentication", started_ns=started, outcome=exc.code,
+                               request_id=request_id)
+            raise
+        emit_control_event("authentication", started_ns=started, outcome="authorized",
+                           credential_id=credential.id, request_id=request_id)
+        return credential
+
+    def admit(self, token: str, bucket: BUCKET, *, request_id: str | None = None) -> Credential:
+        limits = {"chat": self.settings.chat_rate_per_minute,
+                  "access": self.settings.access_rate_per_minute}
+        limit = limits[bucket]
+        started = monotonic_ns()
+        credential = None
+        try:
+            # Unknown or inactive credentials never acquire the rate writer lock.
+            self.authenticate(token, request_id=request_id)
+            with self._transaction("rate_admission", request_id=request_id) as db:
+                now = self.clock()
+                credential = self._authenticate(db, token, now)
+                db.execute("DELETE FROM rate_events WHERE admitted_at_ms <= ?", (now - WINDOW_MS,))
+                count, oldest = db.execute(
+                    "SELECT count(*), min(admitted_at_ms) FROM rate_events "
+                    "WHERE credential_id=? AND bucket=?", (credential.id, bucket),
+                ).fetchone()
+                if count >= limit:
+                    # If the configured limit was reduced, wait for enough events to expire.
+                    if count > limit:
+                        oldest = db.execute(
+                            "SELECT admitted_at_ms FROM rate_events WHERE credential_id=? "
+                            "AND bucket=? ORDER BY admitted_at_ms LIMIT 1 OFFSET ?",
+                            (credential.id, bucket, count - limit),
+                        ).fetchone()[0]
+                    raise ControlError("rate_limited",
+                                       retry_after=(oldest + WINDOW_MS - now + 999) // 1000)
+                db.execute("INSERT INTO rate_events (credential_id, bucket, admitted_at_ms) "
+                           "VALUES (?, ?, ?)", (credential.id, bucket, now))
+        except ControlError as exc:
+            emit_control_event("rate_admission", started_ns=started, outcome=exc.code,
+                               request_id=request_id,
+                               credential_id=credential.id if credential else None)
+            raise
+        return credential
+
+    def prepare_chat(self, token: str, request_id: str, body: bytes) -> PreparedChat | PrivacyRefusal:
+        """Order all pre-provider controls. Invoke an offline provider only on success."""
+        request_id = str(UUID(request_id))
+        credential = self.admit(token, "chat", request_id=request_id)
+        question = validate_question(body, self.settings)
+        refusal = screen_question(question, request_id=request_id, credential_id=credential.id)
+        if refusal is not None:
+            return refusal
+        safe_question, _ = sanitize_audit(question)
+        return PreparedChat(safe_question, self.reserve(token, request_id, question))
+
+    def reserve(self, token: str, request_id: str, question: str) -> Reservation:
+        """Reserve for an admitted, validated and screened question."""
+        request_id = str(UUID(request_id))
+        started = monotonic_ns()
+        credential = None
+        safe_question, redacted = sanitize_audit(question)
+        try:
+            with self._transaction("reservation", request_id=request_id) as db:
+                now = self.clock()
+                credential = self._authenticate(db, token, now)
+                budget = self._check_accounting(db)
+                cost = budget["fixed_cost_microusd"]
+                if budget["stopped"] or self._stop.is_set():
+                    raise ControlError("service_unavailable")
+                if credential.remaining_queries <= 0:
+                    raise ControlError("credential_quota_exhausted")
+                if budget["calls_used"] >= budget["max_calls"]:
+                    raise ControlError("global_call_limit")
+                if budget["committed_microusd"] + cost > budget["max_cost_microusd"]:
+                    raise ControlError("cost_limit")
+                reservation = Reservation(str(uuid4()), request_id, credential.id, cost)
+                db.execute(
+                    "INSERT INTO question_audit (request_id, credential_id, created_at_ms, "
+                    "question, status, redacted) VALUES (?, ?, ?, ?, 'pending', ?)",
+                    (request_id, credential.id, now, safe_question, int(redacted)),
+                )
+                db.execute(
+                    "INSERT INTO attempts (id, request_id, credential_id, reserved_at_ms, "
+                    "reserved_microusd) VALUES (?, ?, ?, ?, ?)",
+                    (reservation.id, request_id, credential.id, now, cost),
+                )
+                db.execute("UPDATE credentials SET queries_used=queries_used+1 WHERE id=?",
+                           (credential.id,))
+                db.execute("UPDATE budget SET calls_used=calls_used+1, "
+                           "committed_microusd=committed_microusd+? WHERE id=1", (cost,))
+        except ControlError as exc:
+            emit_control_event("reservation", started_ns=started, outcome=exc.code,
+                               request_id=request_id, credential_id=credential.id if credential else None)
+            raise
+        emit_control_event("reservation", started_ns=started, outcome="committed",
+                           request_id=request_id, credential_id=credential.id,
+                           attempt_id=reservation.id, reserved_microusd=cost)
+        return reservation
+
+    def finalize(
+        self, reservation: Reservation, *, outcome: str, answer: ValidatedAnswer | None = None,
+        elapsed_ms: int | None = None, input_tokens: int | None = None,
+        output_tokens: int | None = None, known_estimate_microusd: int | None = None,
+    ) -> bool:
+        """Return False for a previously finalized attempt. Preserve all reservations."""
+        if outcome == "bound_violation":
+            # Commit the stop independently so an audit write failure cannot roll it back.
+            self.stop_for_bound_violation(reservation)
+        if outcome == "success":
+            if answer is None or answer.status not in ANSWER_STATUSES:
+                raise ValueError("Validated answer required")
+            safe_answer, redacted = sanitize_audit(answer.answer)
+            evidence = json.dumps(answer.evidence_ids)
+            status, error_code = answer.status, None
+        elif outcome in ATTEMPT_ERRORS and answer is None:
+            safe_answer, evidence, redacted = None, None, False
+            status, error_code = "error", ATTEMPT_ERRORS[outcome]
+        else:
+            raise ValueError("Invalid finalization outcome")
+        started = monotonic_ns()
+        with self._transaction("finalization", request_id=reservation.request_id) as db:
+            row = db.execute(
+                "SELECT outcome FROM attempts WHERE id=? AND request_id=? AND credential_id=?",
+                (reservation.id, reservation.request_id, reservation.credential_id),
+            ).fetchone()
+            if row is None:
+                raise sqlite3.DatabaseError
+            if row["outcome"] != "pending":
+                return False
+            changed = db.execute(
+                "UPDATE question_audit SET answer=?, status=?, evidence_ids_json=?, error_code=?, "
+                "redacted=max(redacted, ?), completed_at_ms=? "
+                "WHERE request_id=? AND credential_id=? AND status='pending'",
+                (safe_answer, status, evidence, error_code, int(redacted), self.clock(),
+                 reservation.request_id, reservation.credential_id),
+            ).rowcount
+            if changed != 1:
+                raise sqlite3.DatabaseError
+            db.execute(
+                "UPDATE attempts SET outcome=?, elapsed_ms=?, input_tokens=?, output_tokens=?, "
+                "known_estimate_microusd=? WHERE id=?",
+                (outcome, elapsed_ms, input_tokens, output_tokens, known_estimate_microusd,
+                 reservation.id),
+            )
+        emit_control_event("finalization", started_ns=started, outcome=outcome,
+                           request_id=reservation.request_id, credential_id=reservation.credential_id,
+                           attempt_id=reservation.id)
+        return True
+
+    def stop_for_bound_violation(self, reservation: Reservation | None = None) -> None:
+        started = monotonic_ns()
+        self._stop.set()
+        request_id = reservation.request_id if reservation else None
+        with self._transaction("billing_stop", request_id=request_id) as db:
+            if db.execute("UPDATE budget SET stopped=1 WHERE id=1").rowcount != 1:
+                raise sqlite3.DatabaseError
+        emit_control_event("billing_stop", started_ns=started, outcome="bound_violation",
+                           request_id=request_id,
+                           credential_id=reservation.credential_id if reservation else None,
+                           attempt_id=reservation.id if reservation else None)
+
+    def purge_audit(self, evaluation_closed_at_ms: int) -> int:
+        with self._transaction("purge_audit") as db:
+            now = self.clock()
+            if evaluation_closed_at_ms > now:
+                raise ControlError("future_evaluation_closure")
+            deadline = evaluation_closed_at_ms + self.settings.audit_retention_days * DAY_MS
+            db.execute("UPDATE question_audit SET purge_after_ms=? "
+                       "WHERE purge_after_ms IS NULL OR purge_after_ms > ?", (deadline, deadline))
+            return db.execute("DELETE FROM question_audit WHERE purge_after_ms <= ?", (now,)).rowcount

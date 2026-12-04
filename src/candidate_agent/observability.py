@@ -76,3 +76,25 @@ class RequestCorrelationMiddleware:
                                 outcome=outcome)
             finally:
                 _request_id.reset(token)
+
+
+def emit_control_event(
+    event: str, *, started_ns: int, outcome: str, request_id: str | None = None,
+    credential_id: str | None = None, attempt_id: str | None = None,
+    reserved_microusd: int | None = None,
+) -> None:
+    """Emit internal control codes and server-generated correlation IDs only."""
+    import structlog
+
+    fields = {
+        "request_id": request_id or current_request_id(),
+        "credential_id": credential_id,
+        "attempt_id": attempt_id,
+        "elapsed_ms": (monotonic_ns() - started_ns) // 1_000_000,
+        "outcome": outcome,
+    }
+    if reserved_microusd is not None:
+        fields["reserved_microusd"] = reserved_microusd
+    if event == "privacy_request_blocked":
+        fields.update(status="privacy_restricted", llm_called=False, cost_usd=0)
+    structlog.get_logger().info(event, **fields)

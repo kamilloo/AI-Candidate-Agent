@@ -63,9 +63,9 @@ class Settings(BaseSettings):
                 raise ValueError("Billable bounds are missing")
             # M1/M2 must replace this explicit stage gate only after the actual
             # ledger, provider, profile and cost controls are implemented and tested.
-            raise ValueError("Production startup is disabled in milestone M0")
+            raise ValueError("Production startup is disabled through milestone M1")
         if self.provider != "fake" or self.paid_calls_enabled:
-            raise ValueError("M0 permits only the offline fake provider")
+            raise ValueError("Through M1, only the offline fake provider is permitted")
         return self
 
 

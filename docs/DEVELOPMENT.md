@@ -1,43 +1,75 @@
 # Local development
 
-## M0 foundation (not a deployable service)
+## M0 baseline and M1 scope
 
-The approved v1.4 requirements, architecture and implementation plan remain authoritative. M0 provides configuration, package setup, request-correlation primitives and an offline provider fixture. No HTTP application, credential management, database accounting, CV loader or paid provider integration exists yet. Production configuration deliberately fails closed until those controls are implemented and verified.
+M0 was approved and merged through PR #1 at `065ce80067a0df2e283f987876e0a812ad4e36f3`. Dependency installation, `pip check`, package build and offline smoke verification passed during that review. The M0 suite was rerun from a local export of that commit, with 29 passed and zero skipped.
 
-## Setup
+M1 adds offline credentials and token administration, strict question validation and privacy screening, SQLite rate limits and permanent reservations, protected audit and structured events. The approved requirements v1.4, designs v0.4 and plan v0.3 remain authoritative. Production startup and paid calls are disabled through M1.
 
-Use Python 3.12 or 3.13 (3.13.5 was used for the initial verification).
+## Setup and verification
+
+Use Python 3.12 or 3.13 with SQLite 3.37 or later for strict tables. M1 verification used Python 3.13.18 and SQLite 3.54.1.
 
 ```sh
 python3 -m venv .venv
 source .venv/bin/activate
 python -m pip install -e '.[test]'
 python -m pytest -q -rs
+python -m pip check
+python -m pip wheel --no-deps . --wheel-dir dist
 ```
 
-All ordinary tests use synthetic data and the fake provider. Do not supply real credentials. The example profile is fictional and must never be deployed as candidate evidence. The real CV, profile, database and secrets remain outside Git.
+All ordinary tests use synthetic data and the fake provider. Keep the real CV, approved private profile, database and secrets outside Git. Settings use the `ACA_` prefix. Local dotenv files are opt-in through `load_settings(env_file=Path('.env'))`. Process environment variables take precedence.
 
-Settings use the `ACA_` environment prefix. `.env.example` contains non-secret development settings. Local dotenv files are opt-in (`load_settings(env_file=Path('.env'))`); process environment variables take precedence. Production will use privately injected environment variables. `load_settings()` converts invalid configuration into a generic startup error without exposing validation inputs. M0 does not allow enabling paid calls even if a model, cost bound or key is supplied.
+M1 verification built the source distribution and wheel with the cached build dependencies, installed the wheel in a temporary directory, read the packaged `schema.sql` through `importlib.resources`, and initialized and reopened a disposable ledger from that installed package. `pip check` reported no broken requirements.
 
-The first local verification used the already installed dependencies. Full dependency resolution and real structlog output must be verified in an environment with package access: a skipped mandatory test is not a pass. The pinned google-genai and structlog versions are provisional until installation and integration testing. No new framework was substituted.
+The full M0 + M1 suite passed with 127 tests, zero failures, and zero skipped. It reported one upstream Starlette/AnyIO `BlockingPortal` deprecation warning. The sandboxed M0 TestClient case stalled, and the complete suite passed with the sandbox lifted. An initial focused M1 run exposed two defects, a missed Polish inflection and a CLI test that parsed an earlier log event as command output. Both were corrected before the final run.
 
-## Early deployment checks (read-only; owner executes on existing VPS)
+| Implementation-plan acceptance criteria | M1 component verification |
+|---|---|
+| AC-03/04, AC-12 | Credential validity and scope, revocation between admission and reservation, independent rolling windows and lifetime exhaustion (SEC-01/02/05/07/10). |
+| AC-13/14/15 | Synthetic call and cost ceilings, one winning concurrent reservation at each final boundary, atomic rollback, persistent accounting, stop and finalization outcomes (COST-01/02/05–08). The actual provider deadline and verified billable bounds remain later gates. |
+| AC-16 | Schema, normalization and byte and character limits, recognizable input rejection and allowed technical identifiers (SEC-08, DATA-07). Streaming body enforcement and HTTP errors belong to M3. |
+| AC-17 | Safe error finalization accepts a controlled outcome and stores no raw output. Actual provider schema, evidence validation and safe browser rendering remain later gates (SEC-11). |
+| AC-21/22 | Metadata-only operational logs, hashed credentials, audit correlation, retention and purge (PRIV-05/06, OBS-01–06). Credential transfer, HTTPS, browser handling and deployed access controls remain later gates (SEC-06/09). |
+| AC-25/26 | Fixed backend privacy refusal, unchanged provider budgets, no transcript or attempt, and allowed professional questions (PRIV-08–12). Full HTTP and live acceptance remain later gates. |
+
+Prompt and provider controls for SEC-03/04/12 and COST-03/04 remain M2B work. The original demonstration examples require the M3/M4 interfaces and are scheduled for M5 regression testing.
+
+## Offline owner CLI
+
+For a disposable local ledger, set an explicit **synthetic** reservation amount. The following amount has no connection to provider pricing.
 
 ```sh
-cat /etc/os-release
-python3 --version
-nproc
-free -h
-df -h /opt
-docker --version
-docker compose version
-docker ps
-caddy version
-sudo systemctl status caddy --no-pager
-sudo ss -ltnp
+umask 077
+mkdir -p private
+export ACA_DATABASE_PATH=private/m1-dev.db
+export ACA_FIXED_COST_MICROUSD=50000
+python -m candidate_agent.ops init-db
+python -m candidate_agent.ops create-token --valid-days 7 --max-calls 50
+python -m candidate_agent.ops list-tokens
+python -m candidate_agent.ops revoke-token --id '<credential-uuid>'
+python -m candidate_agent.ops purge-audit --evaluation-closed-at '<actual-UTC-ISO8601-timestamp>'
 ```
 
-Verify available memory/disk, host vs container Caddy, free loopback port (proposed 8001), local persistent writable storage, private read-only YAML mount, secret injection, outbound provider HTTPS, Cloudflare DNS/edge/TLS, no-store behavior and proxy timeouts above the 60-second app deadline. These checks do not authorize deployment or changes to the portfolio. Follow the operational runbook in `IMPLEMENTATION_PLAN.md` during M6.
+Run the commands from a protected owner terminal. `create-token` prints the bearer once. Transfer it using a separately authenticated secure channel and keep the output out of saved terminal logs. Listings show metadata only. Initialization fails if the database path exists. The schema, limits, and cost are fixed for the ledger. Open the database for offline inspection using `sqlite3 -readonly "$ACA_DATABASE_PATH"`. Keep the parent directory and all SQLite files owner-protected on a durable local volume.
+
+At evaluation closure, stop access by revoking credentials, record the actual UTC timestamp, and run cleanup by the seven-day deadline. You can run cleanup earlier to establish the deadline. Subsequent runs preserve earlier deadlines and remove records whose deadlines have arrived. Include controlled backups in the same deadline. SQLite row deletion can leave old pages, WAL content or backups. Use encrypted storage and an appropriate disposal policy. Credentials, attempt rows and committed accounting survive transcript removal.
+
+## M1 component boundaries
+
+- `Storage.prepare_chat` admits authenticated chat requests into the rolling window, validates the body, screens privacy, and reserves usage and pending audit before returning the sanitized question for the caller. A refusal keeps the rate event and safe operational metadata.
+- Successful delivery requires successful audit finalization. Finalization accepts a trusted answer from the future M2B output validator. A failed write preserves the reservation. Pending attempts remain consumed across restart.
+- A billing-bound violation commits the stop flag independently of audit finalization. If SQLite cannot persist the flag, the current storage instance blocks further reservations. M2B must take paid execution out of service in that case, including across restart, until the persistent stop is recorded. Paid execution remains disabled in M1.
+- Privacy screening, input rejection and audit redaction are best effort. M2B owns provider output and evidence validation. M3 owns HTTP body streaming, deadline integration, error mapping and request correlation on controlled errors. The M0 review also flagged framework and server access-log hygiene for M3. Verify that access and error logs omit credentials, query strings and payloads.
+
+## Owner-verified VPS preflight
+
+The existing host runs Ubuntu 22.04 LTS with Python 3.10.12, one vCPU, 971 MiB RAM (approximately 476 MiB available at inspection), and 11 GB available disk space. Docker 29.8.2 and Docker Compose v5.6.0 are installed. Caddy runs in Docker and publishes ports 80 and 443.
+
+The candidate agent should join an appropriate shared proxy network without publishing a host port. Keep the Portfolio and Vouchers services unaffected. The actual proxy network name, runtime resource consumption, persistent storage permissions, DNS and TLS remain pending. A Python 3.12 slim image, one Uvicorn worker, 256 MiB memory limit and 0.5 CPU limit remain proposed pending runtime verification.
+
+Before deployment, verify durable local storage, private read-only YAML and secret injection, outbound provider HTTPS, Cloudflare DNS and validated origin TLS, and proxy timeouts above the 60-second app deadline. Follow the operational runbook in `IMPLEMENTATION_PLAN.md` during M6.
 
 ## Paid-provider release gate
 

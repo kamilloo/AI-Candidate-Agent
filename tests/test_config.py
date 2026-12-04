@@ -41,7 +41,7 @@ def test_production_disabled_even_with_all_proposed_values(tmp_path):
     database = tmp_path / "agent.db"
     profile.touch()
     database.touch()
-    with pytest.raises(ValidationError, match="disabled in milestone M0"):
+    with pytest.raises(ValidationError, match="disabled through milestone M1"):
         Settings(environment="production", provider="gemini", paid_calls_enabled=True,
                  model="synthetic-test-model", provider_api_key="synthetic-secret",
                  profile_path=profile, database_path=database,
