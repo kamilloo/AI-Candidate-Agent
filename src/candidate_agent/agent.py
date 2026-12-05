@@ -131,6 +131,7 @@ class FakeProvider:
 
 GEMINI_MODEL = "gemini-3.1-flash-lite"
 MAX_REQUEST_BYTES = 64 * 1024
+PROMPT_SERIALIZATION_MARGIN_BYTES = 1024
 MAX_MODEL_JSON_BYTES = 8192
 MAX_PROVIDER_BODY_BYTES = 64 * 1024
 MAX_GENERATED_TOKENS = 1000
@@ -198,13 +199,17 @@ def build_prompt(profile: KnowledgeProfile, question: str) -> ProviderPrompt:
     return prompt
 
 
+def prompt_estimate_limit_bytes() -> int:
+    return MAX_REQUEST_BYTES - PROMPT_SERIALIZATION_MARGIN_BYTES
+
+
 def _check_prompt_size(prompt: ProviderPrompt) -> None:
     serialized = json.dumps({
         "contents": [{"role": "user", "parts": [{"text": prompt.evidence}, {"text": prompt.question}]}],
         "config": _generation_config(),
     }, ensure_ascii=True)
     # Leave space for SDK field names, wrapping and transport serialization.
-    if len(serialized) > MAX_REQUEST_BYTES - 1024:
+    if len(serialized) > prompt_estimate_limit_bytes():
         raise ControlError("service_unavailable")
 
 

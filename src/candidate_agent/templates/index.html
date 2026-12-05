@@ -1,0 +1,149 @@
+<!doctype html>
+<html lang="pl">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Asystent rekrutacyjny</title>
+  <link rel="stylesheet" href="/static/styles.css">
+  <script src="/static/chat.js" defer></script>
+</head>
+<body>
+  <header class="site-header">
+    <div class="page header-row">
+      <span class="site-label">Profil zawodowy</span>
+      <a href="/docs">Dokumentacja API</a>
+    </div>
+  </header>
+
+  <main class="page" id="chat-app" data-question-limit="{{ ui.question_chars }}"
+        data-timeout-ms="{{ ui.browser_timeout_ms }}" data-rate-window-seconds="{{ ui.rate_window_seconds }}">
+    <section class="intro" aria-labelledby="page-title">
+      <h1 id="page-title">Asystent rekrutacyjny</h1>
+      <p>Zadaj pytanie o doświadczenie, projekty lub kompetencje udokumentowane w oficjalnym CV kandydata.</p>
+      <div class="mode-notice">
+        <strong>Tryb testowy</strong>
+        <span>Odpowiedzi pochodzą z symulowanego dostawcy. Rzeczywiste wywołania modelu AI są wyłączone.</span>
+      </div>
+    </section>
+
+    <details class="privacy-notice" open>
+      <summary>Prywatność i zapis rozmowy</summary>
+      <p>Pytania dotyczące prywatnych danych osobowych kandydata są odrzucane przed przekazaniem zapytania do modelu AI.</p>
+      <p>Takie prośby wykrywamy w miarę możliwości. Rozpoznanych próśb nie zapisujemy w transkrypcie.
+        Nie wpisuj danych osobowych ani sekretów.</p>
+      <p>Zaakceptowane pytania i zweryfikowane odpowiedzi zapisujemy do oceny i diagnostyki.
+        Chroniony dostęp offline ma właściciel aplikacji. Zapisy aplikacji i kontrolowane kopie zapasowe
+        usuwamy najpóźniej {{ ui.retention_days }} dni po zakończeniu oceny.
+        Rozliczenia przechowujemy osobno. Pytania nie tworzą pamięci rozmowy.</p>
+    </details>
+
+    <div class="workspace">
+      <section class="panel access-panel" aria-labelledby="access-title">
+        <h2 id="access-title">Dostęp</h2>
+        <p id="access-status" class="status" role="status">Dostęp niezweryfikowany.</p>
+        <form id="access-form" method="post" action="/" autocomplete="off">
+          <label for="reviewer-token">Token dostępu</label>
+          <input id="reviewer-token" type="password" autocomplete="off" autocapitalize="none" spellcheck="false">
+          <button type="submit" class="primary" id="verify-access" disabled>Sprawdź dostęp</button>
+        </form>
+        <div id="access-summary" hidden>
+          <dl class="quota">
+            <div><dt>Ważność do (czas polski)</dt><dd id="expires-at"></dd></div>
+            <div><dt>Przydzielone próby</dt><dd id="max-queries"></dd></div>
+            <div><dt>Pozostałe próby dostawcy</dt><dd id="remaining-queries"></dd></div>
+          </dl>
+          <p id="quota-snapshot" class="muted small"></p>
+          <p class="muted small">Limit tokena nie gwarantuje wolnych prób ze wspólnej puli.</p>
+        </div>
+        <div class="actions">
+          <button type="button" class="secondary" id="refresh-access" hidden disabled>Odśwież limit</button>
+          <button type="button" class="text-button" id="logout" hidden disabled>Wyczyść dostęp</button>
+        </div>
+        <p id="access-wait" class="wait"></p>
+        <p id="access-error" class="error" role="alert"></p>
+      </section>
+
+      <section class="panel chat-panel" aria-labelledby="chat-title">
+        <h2 id="chat-title">Pytanie o kandydata</h2>
+        <p id="chat-access-hint" class="muted">Sprawdź dostęp, aby wysłać pytanie.</p>
+        <form id="chat-form" method="post" action="/">
+          <fieldset id="chat-fields" disabled>
+            <label for="question">Treść pytania</label>
+            <textarea id="question" rows="5" spellcheck="true" autocomplete="off"
+                      aria-describedby="question-help question-count" required></textarea>
+            <div class="question-meta">
+              <p id="question-help" class="muted small">Tylko tekst. Bez linków, załączników, dokumentów i wklejonego kodu.</p>
+              <output id="question-count" class="small" for="question" aria-live="off">0 / {{ ui.question_chars }} znaków</output>
+            </div>
+          </fieldset>
+          <div class="actions chat-actions">
+            <button type="submit" class="primary" id="send-question" disabled>Wyślij pytanie</button>
+            <button type="button" class="secondary" id="cancel-chat" hidden disabled>Przerwij oczekiwanie</button>
+          </div>
+          <p id="chat-wait" class="wait"></p>
+        </form>
+        <p id="chat-activity" class="status" role="status"></p>
+        <p id="error-message" class="error" role="alert"></p>
+
+        <div class="response" aria-live="polite" aria-atomic="true">
+          <section id="answer-panel" hidden aria-labelledby="answer-title">
+            <div class="answer-heading"><h3 id="answer-title">Odpowiedź</h3><span id="answer-status" class="answer-tag"></span></div>
+            <p id="answer-text"></p>
+            <p id="privacy-result" class="muted small" hidden>Nie zużyto próby dostawcy. Wysłanie pytania wlicza się do limitu zapytań na minutę.</p>
+            <div id="evidence-panel" hidden>
+              <h4>Źródła w CV</h4>
+              <ul id="evidence-list"></ul>
+            </div>
+          </section>
+        </div>
+
+        <div id="request-panel" class="request-panel" hidden>
+          <label for="request-id">Identyfikator żądania</label>
+          <div class="request-row">
+            <input id="request-id" class="request-id" readonly>
+            <button type="button" class="secondary" id="copy-request" disabled>Kopiuj identyfikator</button>
+          </div>
+          <p id="request-copy-status" class="status small" role="status"></p>
+        </div>
+        <noscript><p>Do korzystania z czatu włącz JavaScript lub użyj <a href="/docs">API</a>.</p></noscript>
+      </section>
+      <section class="panel recovery-panel" aria-labelledby="recovery-title">
+        <h2 id="recovery-title">Odzyskiwanie dostępu</h2>
+        <p id="recovery-guidance">Skontaktuj się z opiekunem w dotychczasowej korespondencji rekrutacyjnej.</p>
+        <label for="recovery-request">Treść wiadomości</label>
+        <textarea id="recovery-request" rows="3" readonly>Dzień dobry, proszę o pomoc w uzyskaniu dostępu do asystenta rekrutacyjnego.</textarea>
+        <button type="button" class="secondary" id="copy-recovery" disabled>Kopiuj wiadomość</button>
+        <p id="copy-status" class="status small" role="status"></p>
+      </section>
+    </div>
+
+    <details class="panel assumptions">
+      <summary>Założenia i limity</summary>
+      <div class="assumptions-body">
+        <h2>Wymagania zadania rekrutacyjnego</h2>
+        <p>Rozmowa w przeglądarce i udokumentowany dostęp programistyczny do informacji o kwalifikacjach i doświadczeniu kandydata.</p>
+        <h2>Założenia i ograniczenia implementacyjne</h2>
+        <dl class="constraints">
+          <div><dt>Język i źródło</dt><dd>Język {{ ui.language }}. Wyłącznie zatwierdzone informacje z oficjalnego CV. W trybie testowym używany jest profil testowy.</dd></div>
+          <div><dt>Pamięć rozmowy</dt><dd>Każde pytanie jest rozpatrywane niezależnie.</dd></div>
+          <div><dt>Pytanie</dt><dd>{{ ui.question_chars }} znaków Unicode. Tylko tekst, bez linków, dokumentów, załączników i wklejonego kodu.</dd></div>
+          <div><dt>Treść żądania HTTP</dt><dd>{{ ui.body_bytes }} B.</dd></div>
+          <div><dt>Czas obsługi</dt><dd>{{ ui.deadline_seconds }} s po stronie serwera. Przeglądarka czeka dodatkowo {{ ui.browser_margin_seconds }} s na odebranie kontrolowanej odpowiedzi.</dd></div>
+          <div><dt>Zapytania do czatu</dt><dd>{{ ui.chat_rate }} na {{ ui.rate_window_seconds }} s na token.</dd></div>
+          <div><dt>Sprawdzenie dostępu</dt><dd>Oddzielny limit {{ ui.access_rate }} na {{ ui.rate_window_seconds }} s na token.</dd></div>
+          <div><dt>Domyślna ważność i przydział</dt><dd>{{ ui.token_days }} dni i {{ ui.default_attempts }} prób. Rzeczywisty przydział pojawia się po sprawdzeniu dostępu.</dd></div>
+          <div><dt>Wspólne limity</dt><dd>{{ ui.global_attempts }} prób i {{ ui.global_usd }} USD.</dd></div>
+          <div><dt>Rozliczenie próby</dt><dd>{{ ui.synthetic_reservation_usd }} USD w rejestrze testowym. To syntetyczna rezerwacja w trybie offline, bez rzeczywistych opłat. Rezerwacje są trwałe, bez zwrotów i bez automatycznych ponowień.</dd></div>
+          <div><dt>Dostawca i model</dt><dd>Dostawca symulowany w trybie offline. Żaden model zewnętrzny nie jest aktywny. Planowany model to {{ ui.future_model }}.</dd></div>
+          <div><dt>Rozmiar danych dla dostawcy</dt><dd>Sprawdzenie rozmiaru przygotowanego żądania: {{ ui.prompt_estimate_bytes }} B. Limity testowanego adaptera: {{ ui.sdk_request_bytes }} B żądania i {{ ui.sdk_response_bytes }} B odpowiedzi. Adapter nie łączy się z usługą zewnętrzną.</dd></div>
+          <div><dt>Format odpowiedzi modelu</dt><dd>JSON do {{ ui.model_json_bytes }} B, do {{ ui.claim_count }} twierdzeń. Tekst twierdzenia do {{ ui.claim_text_chars }} znaków, identyfikator dowodu do {{ ui.evidence_id_chars }}, cytat do {{ ui.quote_chars }}.</dd></div>
+          <div><dt>Tokeny modelu i opłaty</dt><dd>{{ ui.sdk_output_tokens }} tokenów to ustawienie generowania w adapterze testowym. Produkcyjne limity rozliczanych tokenów wejścia i wyjścia oraz koszt rezerwacji nie są zweryfikowane.</dd></div>
+          <div><dt>Prywatność i retencja</dt><dd>Wykrywanie próśb o prywatne dane jest możliwe tylko w rozpoznawalnych przypadkach. Zapisy aplikacji i ich kopie są usuwane do {{ ui.retention_days }} dni po zakończeniu oceny, a rozliczenia są zachowywane oddzielnie. Przy uruchomieniu dostawcy zewnętrznego będą obowiązywać również jego własne zasady przetwarzania i retencji, które wymagają odrębnej weryfikacji.</dd></div>
+          <div><dt>Dostępność</dt><dd>Tryb offline. Zadanie nie określa gwarancji czasu odpowiedzi ani równoległej obsługi.</dd></div>
+          <div><dt>Odzyskiwanie dostępu</dt><dd>Dotychczasowa korespondencja rekrutacyjna. Zmiana tokena nie odnawia wspólnego limitu.</dd></div>
+        </dl>
+      </div>
+    </details>
+  </main>
+</body>
+</html>

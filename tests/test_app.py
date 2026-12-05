@@ -428,7 +428,9 @@ def test_routes_openapi_csp_and_controlled_method_errors(settings):
         assert "Retry-After" in chat["responses"]["429"]["headers"]
         assert "X-Request-ID" in chat["responses"]["200"]["headers"]
         assert str(storage.path) not in json.dumps(spec)
-        assert {route.path for route in app.routes} == {"/", "/docs", "/openapi.json", *spec["paths"]}
+        assert {route.path for route in app.routes} == {
+            "/", "/docs", "/openapi.json", "/static/styles.css", "/static/chat.js", *spec["paths"],
+        }
         for path in ("/admin", "/v1/transcripts", "/v1/tokens", "/metrics", "/docs/oauth2-redirect", "/redoc", "/v1/health/"):
             error(client.get(path), 404, "not_found")
         method = client.get("/v1/chat")

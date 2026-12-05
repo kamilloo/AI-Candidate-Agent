@@ -3,6 +3,8 @@ import asyncio
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
+from decimal import Decimal
+from importlib.resources import files
 from time import monotonic, monotonic_ns
 from typing import Annotated
 from uuid import UUID
@@ -10,22 +12,26 @@ from uuid import UUID
 from fastapi import Depends, FastAPI, Request
 from fastapi.exceptions import RequestValidationError
 from fastapi.openapi.docs import get_swagger_ui_html
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, Response
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .agent import CandidateAgent, FakeProvider, Provider, load_profile
+from .agent import (
+    GEMINI_MODEL, MAX_GENERATED_TOKENS, MAX_MODEL_JSON_BYTES, MAX_PROVIDER_BODY_BYTES,
+    MAX_REQUEST_BYTES, CandidateAgent, FakeProvider, Provider, load_profile, prompt_estimate_limit_bytes,
+)
 from .config import ConfigurationError, Settings, load_settings
 from .models import (
     AccessResponse, ChatQuestion, ChatResponse, ErrorCode, ErrorDetail, ErrorResponse,
-    HealthResponse, PrivacyRefusal, RecoveryAction,
+    HealthResponse, ModelAnswer, ModelClaim, PrivacyRefusal, RecoveryAction,
 )
 from .observability import (
     EventSink, RequestCorrelationMiddleware, configure_logging, emit_control_event, emit_event,
 )
 from .security import ControlError, valid_token_format
-from .storage import DatabaseWorker, Storage
+from .storage import WINDOW_MS, DatabaseWorker, Storage
 
 _REPLACE_GUIDANCE = "Poproś o nowy token w dotychczasowej korespondencji rekrutacyjnej."
 _ERRORS: dict[ErrorCode, tuple[int, str, RecoveryAction | None]] = {
@@ -55,14 +61,42 @@ _BASE_CSP = "default-src 'none'; base-uri 'none'; frame-ancestors 'none'; form-a
 _SWAGGER_DIST = "https://cdn.jsdelivr.net/npm/swagger-ui-dist@5.31.0"
 _SWAGGER_JS_SRI = b"sha384-cxafBeQ+zYROeFafGFxtFbnp1ICqeS9mG7+f0WWSHzhnrUvwg9Za5CCw6wgrHA7K"
 _SWAGGER_CSS_SRI = b"sha384-KX9Rx9vM1AmUNAn07bPAiZhFD4C8jdNgG6f5MRNvR+EfAxs2PmMFtUUazui7ryZQ"
-_SHELL = """<!doctype html>
-<html lang="pl"><head><meta charset="utf-8"><title>Asystent rekrutacyjny</title></head>
-<body><main><h1>Asystent rekrutacyjny</h1>
-<p><a href="/docs">Otwórz dokumentację API</a></p>
-<p>Asystent odpowiada na podstawie CV. Odpowiedzi generuje AI.</p>
-<p>Zaakceptowane pytania i zweryfikowane odpowiedzi są zapisywane do celów oceny.
-Zapisy są usuwane w ciągu siedmiu dni po zakończeniu oceny. Nie przesyłaj danych prywatnych ani sekretów.</p>
-</main></body></html>"""
+_BROWSER_MARGIN_SECONDS = 3
+
+
+def _usd(microusd: int) -> str:
+    return format(Decimal(microusd).scaleb(-6).normalize(), "f").replace(".", ",")
+
+
+def _chat_presentation(settings: Settings, synthetic_reservation: int) -> dict[str, int | str]:
+    claim_limits = ModelClaim.model_json_schema()["properties"]
+    return {
+        "language": {"pl": "polski"}[settings.language],
+        "question_chars": settings.max_question_chars,
+        "body_bytes": settings.max_body_bytes,
+        "deadline_seconds": settings.timeout_seconds,
+        "browser_timeout_ms": (settings.timeout_seconds + _BROWSER_MARGIN_SECONDS) * 1000,
+        "browser_margin_seconds": _BROWSER_MARGIN_SECONDS,
+        "chat_rate": settings.chat_rate_per_minute,
+        "access_rate": settings.access_rate_per_minute,
+        "rate_window_seconds": WINDOW_MS // 1000,
+        "token_days": settings.token_valid_days,
+        "default_attempts": settings.default_token_calls,
+        "global_attempts": settings.global_max_calls,
+        "global_usd": _usd(settings.global_max_cost_microusd),
+        "synthetic_reservation_usd": _usd(synthetic_reservation),
+        "retention_days": settings.audit_retention_days,
+        "prompt_estimate_bytes": prompt_estimate_limit_bytes(),
+        "sdk_request_bytes": MAX_REQUEST_BYTES,
+        "sdk_response_bytes": MAX_PROVIDER_BODY_BYTES,
+        "model_json_bytes": MAX_MODEL_JSON_BYTES,
+        "claim_count": ModelAnswer.model_json_schema()["properties"]["claims"]["maxItems"],
+        "claim_text_chars": claim_limits["text"]["maxLength"],
+        "evidence_id_chars": claim_limits["evidence_id"]["maxLength"],
+        "quote_chars": claim_limits["quote"]["maxLength"],
+        "sdk_output_tokens": MAX_GENERATED_TOKENS,
+        "future_model": GEMINI_MODEL,
+    }
 
 
 def _error(
@@ -230,6 +264,8 @@ class HttpBoundary:
         if nonce is not None:
             csp += (f"; script-src 'nonce-{nonce}' {_SWAGGER_DIST}/; "
                     f"style-src 'unsafe-inline' {_SWAGGER_DIST}/; img-src data:; connect-src 'self'")
+        elif state.get("chat_page"):
+            csp += "; script-src 'self'; style-src 'self'; connect-src 'self'; object-src 'none'"
         headers = [(key, value) for key, value in start.get("headers", []) if key != b"cache-control"]
         headers.extend([
             (b"cache-control", b"no-store"), (b"x-content-type-options", b"nosniff"),
@@ -276,12 +312,25 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
             worker = DatabaseWorker()
             agent = CandidateAgent(storage, profile, FakeProvider() if provider is None else provider,
                                    database_worker=worker)
+            templates = Environment(
+                loader=PackageLoader("candidate_agent", "templates"),
+                autoescape=select_autoescape(("html",)),
+            )
+            index_html = templates.get_template("index.html").render(
+                ui=_chat_presentation(effective, storage.fixed_cost_microusd),
+            )
+            static = files("candidate_agent").joinpath("static")
+            styles = static.joinpath("styles.css").read_bytes()
+            script = static.joinpath("chat.js").read_bytes()
         except Exception:
             raise ConfigurationError("Nie można uruchomić usługi w trybie offline.") from None
         app.state.settings = effective
         app.state.storage = storage
         app.state.worker = worker
         app.state.agent = agent
+        app.state.index_html = index_html
+        app.state.styles = styles
+        app.state.script = script
         app.state.operations = set()
         app.openapi()
         app.state.accepting = True
@@ -375,8 +424,17 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
         return HealthResponse()
 
     @app.get("/", response_class=HTMLResponse, include_in_schema=False)
-    async def shell() -> HTMLResponse:
-        return HTMLResponse(_SHELL)
+    async def shell(request: Request) -> HTMLResponse:
+        request.state.chat_page = True
+        return HTMLResponse(app.state.index_html)
+
+    @app.get("/static/styles.css", include_in_schema=False)
+    async def chat_styles() -> Response:
+        return Response(app.state.styles, media_type="text/css")
+
+    @app.get("/static/chat.js", include_in_schema=False)
+    async def chat_script() -> Response:
+        return Response(app.state.script, media_type="text/javascript")
 
     @app.get("/docs", response_class=HTMLResponse, include_in_schema=False)
     async def docs(request: Request) -> HTMLResponse:

@@ -58,7 +58,8 @@ The project is developed as part of the Forward Deployed Engineer recruitment as
 - [Requirements](docs/REQUIREMENTS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [API Design](docs/API_DESIGN.md)
-- [Local REST API startup](docs/DEVELOPMENT.md#m3-local-rest-api)
+- [Local startup and fixture token](docs/DEVELOPMENT.md#m3-local-rest-api)
+- [Polish chat interface](docs/DEVELOPMENT.md#m4-polish-recruitment-chat)
 - [SQLite Design](docs/SQLITE_DESIGN.md)
 - [Security Design](docs/SECURITY_DESIGN.md)
 - [Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
@@ -66,11 +67,11 @@ The project is developed as part of the Forward Deployed Engineer recruitment as
 
 ## Project status
 
-**Current stage: M3 offline REST API available for local verification.**
+**Current stage: M4 offline Polish chat and REST API available for local verification.**
 
 Implementation target: 255 minutes plus 45 minutes contingency. Planned deployment: https://ai-candidate-agent.kamilpietka.dev (not yet live). The actual CV, candidate profile, credentials and audit data remain outside public Git.
 
-Production startup and paid Gemini execution are disabled. The browser chat and deployment remain later milestones.
+After local startup, open the application root and verify a token issued offline for the disposable ledger. Production startup and paid Gemini execution are disabled. Live acceptance and deployment remain later milestones.
 
 ## Related project
 

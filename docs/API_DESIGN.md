@@ -6,7 +6,7 @@ Version 0.4 | Approved MVP baseline | Trace: FR-01/02/10–13/15/17–19, SEC-01
 Planned base URL: `https://ai-candidate-agent.kamilpietka.dev` (not yet verified live). Default reviewer token: 50 provider attempts, seven days from issuance; global caps remain shared. Owner administration is SSH-only. Audit transcripts expire seven days after evaluation closure.
 | Method | Path | Authorization | Purpose |
 |---|---|---|---|
-| GET | / | Public shell only | Polish chat and token entry; no candidate data embedded |
+| GET | / | Public chat interface | Polish chat and token entry with public limits and privacy notices |
 | POST | /v1/chat | chat | Stateless question answering |
 | GET | /v1/health | Public | Minimal readiness status, no configuration |
 | GET | /openapi.json | Public contract only | Integration schema, no secrets or personal data |
@@ -96,7 +96,7 @@ Test browser/API parity, exact schema, 401/403, 500 vs 501 characters (including
 
 ## M3 HTTP implementation
 
-The FastAPI application exposes the six routes in the endpoint table. The shell at `/` is a Polish navigation and disclosure page. The full browser chat and visible recovery controls belong to M4.
+M3 established the six routes in the endpoint table. M4 implements the Polish browser chat at `/` and adds only two fixed package-asset routes.
 
 Chat first requires exactly one syntactically valid bearer Authorization header. Media type, identity content encoding, declared length and actual streamed bytes are checked next. The app accepts `application/json` with an optional UTF-8 charset. The default byte limit is 16,384, including JSON syntax and whitespace, and it applies with or without Content-Length. Even a small declared length cannot bypass the actual byte limit. A malformed length or an in-limit length mismatch returns `invalid_question` without admission. SQLite authenticates the extracted token and admits it to the rolling chat bucket before validation of JSON and the normalized question. Missing or malformed credentials therefore win over transport errors, while transport errors win over expiry or revocation of a well-formed credential. Only rate-admitted input undergoes semantic validation.
 
@@ -105,3 +105,12 @@ Every valid chat status returns HTTP 200. Answered and partially answered respon
 The error object permits one optional `recovery_action` field. Expired and exhausted credentials get `request_new_token` with existing recruitment correspondence as the recovery channel. Invalid or revoked credentials get identical generic recovery guidance. Rolling rate limits return `retry_later` and Retry-After in seconds. Global call and cost limits return `contact_owner`. Unrecognized internal errors become `service_unavailable`. Router misses use `not_found` (404), and unsupported methods use `method_not_allowed` (405) with Allow. A 401 always includes `WWW-Authenticate: Bearer`. Correlated JSON bodies and X-Request-ID use the same server UUID. Requests that disconnect before delivery may yield no response.
 
 OpenAPI describes the exact strict ChatQuestion schema even though the route reads bounded bytes and lets the agent validate after admission. The published response schemas cover chat statuses, evidence, expiry and recovery metadata. The docs UI authorization is nonpersistent. The [local startup and curl examples](DEVELOPMENT.md#m3-local-rest-api) exercise the API without paid execution.
+
+
+## M4 browser client
+
+The browser uses the existing Access and Chat contracts. Verification and refresh are explicit requests to `GET /v1/access`. The client displays the assigned limit, expiry in Polish local time and the exact remaining allowance from the last successful access response. A chat attempt marks that snapshot as potentially outdated. A refresh obtains a new snapshot without making a provider call.
+
+The client uses a bearer header and same-origin fetch requests that omit cookies, avoid caching and refuse redirects. An HTTP 401 clears active access. Attempted chat requests contain one `message`. The character counter uses Unicode code points and leaves semantic validation to the backend. A separate countdown applies to each endpoint only for a valid rolling rate-limit response with a valid Retry-After value. A countdown never sends a request. The browser displays a request ID when the UUID in the body matches X-Request-ID.
+
+The root page links to `/static/styles.css` and `/static/chat.js`. They are the only new routes and are omitted from OpenAPI. See [the M4 browser behavior and verification](DEVELOPMENT.md#m4-polish-recruitment-chat).

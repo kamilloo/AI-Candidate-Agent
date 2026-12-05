@@ -296,7 +296,7 @@ class Storage:
                     or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
                     or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
                 raise sqlite3.DatabaseError
-            self._check_accounting(db)
+            self.fixed_cost_microusd = self._check_accounting(db)["fixed_cost_microusd"]
 
     @classmethod
     def initialize(cls, settings: Settings) -> None:
