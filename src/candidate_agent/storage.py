@@ -110,7 +110,7 @@ class PreparedChat:
 
 @dataclass(frozen=True)
 class ValidatedAnswer:
-    """Trusted M2B output after semantic, evidence and output privacy validation."""
+    """Answer after structure, provenance and output privacy validation."""
 
     status: Literal["answered", "partially_answered", "unknown", "out_of_scope"]
     answer: str = field(repr=False)
@@ -392,10 +392,38 @@ class Storage:
                            attempt_id=reservation.id, reserved_microusd=cost)
         return reservation
 
+    def _claim_dispatch(self, prepared: PreparedChat, *, elapsed_ms: int) -> bool:
+        """Consume the dispatch right once, including across workers or restart.
+
+        Pending elapsed_ms records the time at dispatch admission. Finalization
+        replaces it with the elapsed time for the complete operation.
+        """
+        reservation = prepared.reservation
+        with self._transaction("dispatch", request_id=reservation.request_id) as db:
+            self._check_accounting(db)
+            return db.execute(
+                "UPDATE attempts SET elapsed_ms=? "
+                "WHERE id=? AND request_id=? AND credential_id=? AND reserved_microusd=? "
+                "AND outcome='pending' AND elapsed_ms IS NULL AND EXISTS ("
+                "SELECT 1 FROM question_audit WHERE request_id=attempts.request_id "
+                "AND credential_id=attempts.credential_id AND status='pending' AND question=?)",
+                (elapsed_ms, reservation.id, reservation.request_id, reservation.credential_id,
+                 reservation.reserved_microusd, prepared.question),
+            ).rowcount == 1
+
+    def _check_dispatch_stop(self, reservation: Reservation) -> None:
+        with self._transaction("dispatch_stop", immediate=False,
+                               request_id=reservation.request_id) as db:
+            budget = self._check_accounting(db)
+            if (budget["stopped"] or budget["evaluation_closed_at_ms"] is not None
+                    or _billing_stop_active(self.path)):
+                raise ControlError("service_unavailable")
+
     def finalize(
         self, reservation: Reservation, *, outcome: str, answer: ValidatedAnswer | None = None,
         elapsed_ms: int | None = None, input_tokens: int | None = None,
         output_tokens: int | None = None, known_estimate_microusd: int | None = None,
+        model: str | None = None,
     ) -> bool:
         """Finalize with trusted M2B output only after evidence and privacy validation.
 
@@ -444,7 +472,11 @@ class Storage:
             )
         emit_control_event("finalization", started_ns=started, outcome=outcome,
                            request_id=reservation.request_id, credential_id=reservation.credential_id,
-                           attempt_id=reservation.id)
+                           attempt_id=reservation.id,
+                           reserved_microusd=reservation.reserved_microusd,
+                           input_tokens=input_tokens, output_tokens=output_tokens,
+                           known_estimate_microusd=known_estimate_microusd,
+                           elapsed_ms=elapsed_ms, model=model)
         return True
 
     def stop_for_bound_violation(self, reservation: Reservation | None = None) -> None:
@@ -452,14 +484,22 @@ class Storage:
         request_id = reservation.request_id if reservation else None
         with _billing_stop_lock:
             _billing_stops.add(self.path)
+        marker_written = False
         try:
             self._persist_stop_marker()
+            marker_written = True
         except OSError:
             emit_control_event("billing_stop", started_ns=started, outcome="marker_write_failed",
                                request_id=request_id)
-        with self._transaction("billing_stop", request_id=request_id) as db:
-            if db.execute("UPDATE budget SET stopped=1 WHERE id=1").rowcount != 1:
-                raise sqlite3.DatabaseError
+        try:
+            with self._transaction("billing_stop", request_id=request_id) as db:
+                if db.execute("UPDATE budget SET stopped=1 WHERE id=1").rowcount != 1:
+                    raise sqlite3.DatabaseError
+        except ControlError:
+            if not marker_written:
+                emit_control_event("billing_stop", started_ns=started,
+                                   outcome="durable_stop_failed", request_id=request_id)
+            raise
         emit_control_event("billing_stop", started_ns=started, outcome="bound_violation",
                            request_id=request_id,
                            credential_id=reservation.credential_id if reservation else None,

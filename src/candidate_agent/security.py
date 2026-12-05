@@ -55,7 +55,7 @@ def _forbidden_characters(value: str) -> bool:
                for char in value)
 
 
-def _unique_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
+def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
     result = dict(pairs)
     if len(result) != len(pairs):
         raise ValueError
@@ -67,7 +67,7 @@ def validate_question(body: bytes, settings: Settings) -> str:
     if len(body) > settings.max_body_bytes:
         raise ControlError("body_too_large")
     try:
-        payload = json.loads(body.decode("utf-8"), object_pairs_hook=_unique_object)
+        payload = json.loads(body.decode("utf-8"), object_pairs_hook=unique_json_object)
         question = ChatQuestion.model_validate(payload).message
     except (ValueError, RecursionError):
         raise ControlError("invalid_question") from None
@@ -208,3 +208,56 @@ def sanitize_audit(text: str) -> tuple[str, bool]:
     for pattern in (_SECRET, _EMAIL, _PHONE, _PRIVATE_VALUE):
         safe = pattern.sub("[REDACTED]", safe)
     return safe, safe != text
+
+
+_PROFESSIONAL_LINK = re.compile(
+    r"(?:https://)?(?:www\.)?(?:linkedin\.com/in|github\.com)/[a-zA-Z0-9_%.-]+/?\Z"
+)
+_OUTPUT_LINK = re.compile(
+    r"(?:[a-z][a-z0-9+.-]*://|www\.|(?:mailto|javascript|data):)[^\s<>\"'\[\]{}]*"
+    r"|(?<![\w@])(?:[\w-]+\.)+[a-z]{2,63}\b[^\s<>\"'\[\]{}]*", re.I,
+)
+_DOTTED_TECHNOLOGY = re.compile(r"(?:[a-z0-9]+\.js|asp\.net|vb\.net)", re.I)
+_OUTPUT_PRIVATE = re.compile(
+    r"\b(?:ma\s+\d{1,3}\s+lat\b(?!\s+(?:doswiadczen\w*|staz\w*|praktyk\w*|pracy))|"
+    r"\d{1,3}[- ]?letni\w*\s+(?:kandydat\w*|osob\w*|mezczyzn\w*|kobiet\w*)|"
+    r"aged\s+\d+|\d{1,3}[- ]year[- ]old|"
+    r"(?:urodzil\w* sie|born|wiek|age)\s*[:=]?\s*(?:in\s+|w\s+)?\d|"
+    r"(?:data urodzenia|date of birth|urodzo\w*|birthdate)\s*[:=]?\s*(?:w\s+|on\s+)?\d|"
+    r"(?:mieszka|zamieszkuje|lives|resides)\s+(?:w|we|na|in|at)\b|"
+    r"(?:jego|jej|his|her)\s+(?:zon\w*|maz|meza|dziec\w*|rodzin\w*|"
+    r"syn\w*|cork\w*|wife|husband|spouse|children|son|daughter|family)\b|"
+    r"(?:ma|posiada|has)\s+(?:(?:\d+|dwoje|troje|two|three)\s+)?"
+    r"(?:zon\w*|meza|dziec\w*|syn\w*|cork\w*|wife|husband|children|kids)\b|"
+    r"AIza[\w-]{35}|sk-[\w-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)", re.I,
+)
+
+
+def validate_output_text(text: str, *, evidence_text: str = "") -> None:
+    """Check bounded output for recognizable sensitive values and unapproved links."""
+    def check_link(match: re.Match[str]) -> str:
+        value = match[0].rstrip(".!?,;)")
+        start = match.start()
+        if (_DOTTED_TECHNOLOGY.fullmatch(value)
+                and value.casefold() in documented_technologies):
+            return " "
+        if (value not in approved_links
+                or text[max(0, start - 2):start] == "]("
+                or (start > 0 and text[start - 1] in "/@")):
+            raise ControlError("invalid_provider_response")
+        return " "
+
+    documented_values = {match[0].rstrip(".!?,;)") for match in _OUTPUT_LINK.finditer(evidence_text)}
+    approved_links = {value for value in documented_values if _PROFESSIONAL_LINK.fullmatch(value)}
+    documented_technologies = {
+        value.casefold() for value in documented_values if _DOTTED_TECHNOLOGY.fullmatch(value)
+    }
+    if not text.strip() or _forbidden_characters(text):
+        raise ControlError("invalid_provider_response")
+    normalized = unicodedata.normalize("NFKC", _OUTPUT_LINK.sub(check_link, text))
+    folded = unicodedata.normalize("NFKD", normalized.casefold()).replace("ł", "l")
+    folded = " ".join("".join(c for c in folded if not unicodedata.combining(c)).split())
+    if (_forbidden_characters(normalized) or _URL.search(normalized)
+            or _OUTPUT_LINK.search(normalized) or privacy_restricted(normalized)
+            or _OUTPUT_PRIVATE.search(folded) or sanitize_audit(normalized)[1]):
+        raise ControlError("invalid_provider_response")

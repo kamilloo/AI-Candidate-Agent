@@ -96,3 +96,34 @@ class KnowledgeProfile(BaseModel):
 
     def lookup(self, evidence_id: str) -> EvidenceRecord | None:
         return next((record for record in self.records if record.id == evidence_id), None)
+
+
+AnswerStatus = Literal["answered", "partially_answered", "unknown", "out_of_scope"]
+
+
+class ModelClaim(BaseModel):
+    model_config = _PROFILE_CONFIG
+
+    text: Annotated[str, StringConstraints(min_length=1, max_length=240)] = Field(repr=False)
+    evidence_id: Annotated[str, StringConstraints(min_length=1, max_length=32)]
+    quote: Annotated[str, StringConstraints(min_length=1, max_length=200)] = Field(repr=False)
+
+
+class ModelAnswer(BaseModel):
+    model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
+
+    status: AnswerStatus
+    claims: Annotated[list[ModelClaim], Field(max_length=3, repr=False)]
+
+    @model_validator(mode="after")
+    def check_claims(self) -> "ModelAnswer":
+        if bool(self.claims) != (self.status in ("answered", "partially_answered")):
+            raise ValueError("Invalid status and claim combination")
+        return self
+
+
+class PublicEvidence(BaseModel):
+    model_config = _PROFILE_CONFIG
+
+    id: str
+    source: str = Field(repr=False)
