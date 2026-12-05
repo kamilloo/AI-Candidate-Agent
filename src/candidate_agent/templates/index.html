@@ -19,11 +19,19 @@
         data-timeout-ms="{{ ui.browser_timeout_ms }}" data-rate-window-seconds="{{ ui.rate_window_seconds }}">
     <section class="intro" aria-labelledby="page-title">
       <h1 id="page-title">Asystent rekrutacyjny</h1>
+      {% if ui.gemini_demo %}
+      <p>Jedno pytanie do testu połączenia: „{{ ui.demo_question }}”</p>
+      <div class="mode-notice">
+        <strong>Lokalna demonstracja Gemini</strong>
+        <span>{{ ui.future_model }} przetwarza fikcyjny profil i pytanie testowe w usłudze Google.</span>
+      </div>
+      {% else %}
       <p>Zadaj pytanie o doświadczenie, projekty lub kompetencje udokumentowane w oficjalnym CV kandydata.</p>
       <div class="mode-notice">
         <strong>Tryb testowy</strong>
         <span>Odpowiedzi pochodzą z symulowanego dostawcy. Rzeczywiste wywołania modelu AI są wyłączone.</span>
       </div>
+      {% endif %}
     </section>
 
     <details class="privacy-notice" open>
@@ -35,6 +43,9 @@
         Chroniony dostęp offline ma właściciel aplikacji. Zapisy aplikacji i kontrolowane kopie zapasowe
         usuwamy najpóźniej {{ ui.retention_days }} dni po zakończeniu oceny.
         Rozliczenia przechowujemy osobno. Pytania nie tworzą pamięci rozmowy.</p>
+      {% if ui.gemini_demo %}
+      <p>Google przetwarza dane testowe według własnych zasad. Podany czas retencji dotyczy zapisów aplikacji i jej kopii.</p>
+      {% endif %}
     </details>
 
     <div class="workspace">
@@ -140,14 +151,21 @@
           <div><dt>Zapytania do czatu</dt><dd>{{ ui.chat_rate }} na {{ ui.rate_window_seconds }} s na token.</dd></div>
           <div><dt>Sprawdzenie dostępu</dt><dd>Oddzielny limit {{ ui.access_rate }} na {{ ui.rate_window_seconds }} s na token.</dd></div>
           <div><dt>Domyślna ważność i przydział</dt><dd>{{ ui.token_days }} dni i {{ ui.default_attempts }} prób. Rzeczywisty przydział pojawia się po sprawdzeniu dostępu.</dd></div>
+          {% if ui.gemini_demo %}
+          <div><dt>Wspólne limity</dt><dd>{{ ui.global_attempts }} prób i {{ ui.demo_budget_units }} syntetycznych jednostek.</dd></div>
+          <div><dt>Rozliczenie próby</dt><dd>{{ ui.demo_reservation_units }} jednostek w rejestrze testowym. Wartość nie określa opłaty Google. Rezerwacje są trwałe, bez zwrotów i bez automatycznych ponowień.</dd></div>
+          <div><dt>Dostawca i model</dt><dd>Google Gemini API, model {{ ui.future_model }}. Właściciel potwierdza konfigurację planu bezpłatnego.</dd></div>
+          <div><dt>Rozmiar danych dla dostawcy</dt><dd>Wstępny limit {{ ui.prompt_estimate_bytes }} B. Przesyłane żądanie do {{ ui.sdk_request_bytes }} B, odpowiedź do {{ ui.sdk_response_bytes }} B.</dd></div>
+          {% else %}
           <div><dt>Wspólne limity</dt><dd>{{ ui.global_attempts }} prób i {{ ui.global_usd }} USD.</dd></div>
           <div><dt>Rozliczenie próby</dt><dd>{{ ui.synthetic_reservation_usd }} USD w rejestrze testowym. To syntetyczna rezerwacja w trybie offline, bez rzeczywistych opłat. Rezerwacje są trwałe, bez zwrotów i bez automatycznych ponowień.</dd></div>
           <div><dt>Dostawca i model</dt><dd>Dostawca symulowany w trybie offline. Żaden model zewnętrzny nie jest aktywny. Planowany model to {{ ui.future_model }}.</dd></div>
           <div><dt>Rozmiar danych dla dostawcy</dt><dd>Sprawdzenie rozmiaru przygotowanego żądania: {{ ui.prompt_estimate_bytes }} B. Limity testowanego adaptera: {{ ui.sdk_request_bytes }} B żądania i {{ ui.sdk_response_bytes }} B odpowiedzi. Adapter nie łączy się z usługą zewnętrzną.</dd></div>
+          {% endif %}
           <div><dt>Format odpowiedzi modelu</dt><dd>JSON do {{ ui.model_json_bytes }} B, do {{ ui.claim_count }} twierdzeń. Tekst twierdzenia do {{ ui.claim_text_chars }} znaków, identyfikator dowodu do {{ ui.evidence_id_chars }}, cytat do {{ ui.quote_chars }}.</dd></div>
           <div><dt>Tokeny modelu i opłaty</dt><dd>{{ ui.sdk_output_tokens }} tokenów to ustawienie generowania w adapterze testowym. Produkcyjne limity rozliczanych tokenów wejścia i wyjścia oraz koszt rezerwacji nie są zweryfikowane.</dd></div>
           <div><dt>Prywatność i retencja</dt><dd>Wykrywanie próśb o prywatne dane jest możliwe tylko w rozpoznawalnych przypadkach. Zapisy aplikacji i ich kopie są usuwane do {{ ui.retention_days }} dni po zakończeniu oceny, a rozliczenia są zachowywane oddzielnie. Przy uruchomieniu dostawcy zewnętrznego będą obowiązywać również jego własne zasady przetwarzania i retencji, które wymagają odrębnej weryfikacji.</dd></div>
-          <div><dt>Dostępność</dt><dd>Tryb offline. Zadanie nie określa gwarancji czasu odpowiedzi ani równoległej obsługi.</dd></div>
+          <div><dt>Dostępność</dt><dd>{% if ui.gemini_demo %}Tylko lokalny test właściciela.{% else %}Tryb offline.{% endif %} Zadanie nie określa gwarancji czasu odpowiedzi ani równoległej obsługi.</dd></div>
           <div><dt>Odzyskiwanie dostępu</dt><dd>Dotychczasowa korespondencja rekrutacyjna. Zmiana tokena nie odnawia wspólnego limitu.</dd></div>
         </dl>
       </div>

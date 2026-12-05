@@ -15,7 +15,7 @@ from time import monotonic, monotonic_ns, time_ns
 from typing import Literal, TypeVar
 from uuid import UUID, uuid4
 
-from .config import Settings
+from .config import DEMO_QUESTION, Settings
 from .models import PrivacyRefusal
 from .observability import emit_control_event
 from .security import (
@@ -514,6 +514,8 @@ class Storage:
         refusal = screen_question(question, request_id=request_id, credential_id=credential.id)
         if refusal is not None:
             return refusal
+        if self.settings.provider == "gemini" and question != DEMO_QUESTION:
+            raise ControlError("invalid_question")
         safe_question, redacted = sanitize_audit(question)
         return PreparedChat(safe_question, self._reserve(token, request_id, safe_question, redacted))
 

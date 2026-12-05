@@ -1,4 +1,4 @@
-"""Offline authenticated recruitment API and its ASGI request boundary."""
+"""Authenticated recruitment API and its ASGI request boundary."""
 import asyncio
 import secrets
 from contextlib import asynccontextmanager
@@ -20,9 +20,10 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 from .agent import (
     GEMINI_MODEL, MAX_GENERATED_TOKENS, MAX_MODEL_JSON_BYTES, MAX_PROVIDER_BODY_BYTES,
-    MAX_REQUEST_BYTES, CandidateAgent, FakeProvider, Provider, load_profile, prompt_estimate_limit_bytes,
+    MAX_REQUEST_BYTES, CandidateAgent, FakeProvider, GeminiProvider, Provider, load_profile,
+    prompt_estimate_limit_bytes,
 )
-from .config import ConfigurationError, Settings, load_settings
+from .config import DEMO_QUESTION, ConfigurationError, Settings, load_settings, revalidate_settings
 from .models import (
     AccessResponse, ChatQuestion, ChatResponse, ErrorCode, ErrorDetail, ErrorResponse,
     HealthResponse, ModelAnswer, ModelClaim, PrivacyRefusal, RecoveryAction,
@@ -68,7 +69,7 @@ def _usd(microusd: int) -> str:
     return format(Decimal(microusd).scaleb(-6).normalize(), "f").replace(".", ",")
 
 
-def _chat_presentation(settings: Settings, synthetic_reservation: int) -> dict[str, int | str]:
+def _chat_presentation(settings: Settings, synthetic_reservation: int) -> dict[str, int | str | bool]:
     claim_limits = ModelClaim.model_json_schema()["properties"]
     return {
         "language": {"pl": "polski"}[settings.language],
@@ -96,6 +97,10 @@ def _chat_presentation(settings: Settings, synthetic_reservation: int) -> dict[s
         "quote_chars": claim_limits["quote"]["maxLength"],
         "sdk_output_tokens": MAX_GENERATED_TOKENS,
         "future_model": GEMINI_MODEL,
+        "gemini_demo": settings.provider == "gemini",
+        "demo_question": DEMO_QUESTION,
+        "demo_reservation_units": synthetic_reservation,
+        "demo_budget_units": settings.global_max_cost_microusd,
     }
 
 
@@ -175,6 +180,18 @@ async def _read_question_body(request: Request, limit: int) -> bytes:
     return bytes(body)
 
 
+def _local_demo_request(scope: Scope) -> bool:
+    client, server = scope.get("client"), scope.get("server")
+    if not client or not server or client[0] != "127.0.0.1" or server[0] != "127.0.0.1":
+        return False
+    expected_host = f"127.0.0.1:{server[1]}".encode("ascii")
+    headers = scope["headers"]
+    return (
+        [value for name, value in headers if name == b"host"] == [expected_host]
+        and not any(name == b"forwarded" or name.startswith(b"x-forwarded-") for name, _ in headers)
+    )
+
+
 class HttpBoundary:
     """Apply one deadline to ingestion, endpoint work and ASGI response attempts."""
 
@@ -188,7 +205,8 @@ class HttpBoundary:
         state = scope["state"]
         application = scope["app"].state
         request_id = state["request_id"]
-        if not getattr(application, "accepting", False):
+        if (not getattr(application, "accepting", False)
+                or (application.settings.provider == "gemini" and not _local_demo_request(scope))):
             await self._send(_error(request_id, "service_unavailable"), state, send, monotonic() + 0.1)
             return
 
@@ -303,15 +321,18 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
     async def lifespan(app: FastAPI):
         configure_logging()
         try:
-            effective = load_settings() if settings is None else settings
-            if (effective.environment == "production" or effective.paid_calls_enabled
-                    or effective.provider != "fake"):
-                raise ConfigurationError("Offline execution required")
+            effective = load_settings() if settings is None else revalidate_settings(settings)
             storage = await asyncio.to_thread(Storage, effective)
-            profile = await asyncio.to_thread(load_profile, effective.profile_path)
+            if effective.provider == "gemini":
+                if provider is not None:
+                    raise ConfigurationError("Gemini demo does not accept a replacement provider")
+                backend = await asyncio.to_thread(GeminiProvider, settings=effective)
+                profile = backend.demo_profile
+            else:
+                backend = FakeProvider() if provider is None else provider
+                profile = await asyncio.to_thread(load_profile, effective.profile_path)
             worker = DatabaseWorker()
-            agent = CandidateAgent(storage, profile, FakeProvider() if provider is None else provider,
-                                   database_worker=worker)
+            agent = CandidateAgent(storage, profile, backend, database_worker=worker)
             templates = Environment(
                 loader=PackageLoader("candidate_agent", "templates"),
                 autoescape=select_autoescape(("html",)),
@@ -323,7 +344,7 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
             styles = static.joinpath("styles.css").read_bytes()
             script = static.joinpath("chat.js").read_bytes()
         except Exception:
-            raise ConfigurationError("Nie można uruchomić usługi w trybie offline.") from None
+            raise ConfigurationError("Nie można uruchomić usługi w wybranym trybie.") from None
         app.state.settings = effective
         app.state.storage = storage
         app.state.worker = worker

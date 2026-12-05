@@ -386,3 +386,40 @@ The full suite passed 472 tests with zero failures and zero skips, up from 469 a
 Headless Chrome 158.0.8127.88 ran against a disposable localhost instance with a synthetic profile and a fake provider. It verified the zero-allowance flow, duplicate submission protection, manual refresh, separate request IDs, mismatched access ID rejection, clipboard copying and fallback. It also verified cancellation, an accelerated browser timer, and simulated offline delivery. Cancellation and timeout retained attempts that were already reserved. The checks observed no automatic retry or refresh.
 
 `pip check` passed. The source distribution and wheel built, and the installed-wheel HTTP smoke passed from a different working directory. It checked the packaged interface and asset headers, health, authenticated access and chat, OpenAPI and Swagger HTML. The production gates above still apply, including native back-forward cache, cross-browser and authenticated Swagger verification in M5.
+
+## M5A owner-only Gemini demonstration
+
+The fake provider remains the default. The real adapter requires development mode, the exact `gemini-3.1-flash-lite` model, an explicit API key, and both owner attestations shown in `.env.example`. Confirm in Google AI Studio that the dedicated key's project is on the Free tier and is not associated with active Cloud Billing. Configuration only records the attestation. The application cannot determine the tier or prevent charges if the project or key changes outside the application. Paid execution and production startup remain disabled.
+
+**Accounting proposal requiring explicit owner approval.** Permanently reserve 50,000 synthetic units for each admitted provider attempt. SQLite stores this in its existing integer micro-USD field and enforces the configured ceilings on the original initialized ledger. For example, the default 5,000,000-unit ceiling allows at most 100 reservations. This is a proposed exception to the verified worst-case reservation requirement for the owner-only Free-tier test. The amount is not a forecast or verified financial bound. Keep the original demo ledger and stop marker across runs and never reset counters. The observed 16,384 input and 1,000 combined output token thresholds and existing Standard-price comparison remain anomaly checks. Contradictions and detected bound violations continue to stop subsequent dispatch and trigger critical persistence.
+
+The adapter sends the byte-pinned public synthetic fixture and a single fixed test question. Privacy refusals still run before reservation. Other questions fail validation without a provider call. The regular authenticated chat route retains rolling admission, permanent reservation, dispatch claim, audit and output validation. The outbound transport verifies TLS, ignores environment proxies, checks the exact HTTPS endpoint and serialized byte size, refuses redirects and compressed bodies, and bounds response bytes before SDK parsing. SDK retries and transport retries are disabled. The live boundary translates the SDK's nested thinking fields to the documented REST spellings. Live API acceptance of the full schema and actual model availability remain unverified. [Gemini REST ThinkingConfig](https://ai.google.dev/api/generate-content#ThinkingConfig).
+
+Use the development app only on direct IPv4 loopback with proxy headers disabled. The app checks loopback peer, server and Host and refuses forwarded headers. Keep the listener off tunnels and reverse proxies, and retain sole owner access to its machine and bearer token. Independent reviewer deployment remains blocked pending resolution of the regional Paid Services requirement. Google separately describes data use for unpaid quota and the Paid Services data treatment for users in the EEA, Switzerland and United Kingdom. Send only the approved synthetic fixture and fixed question. Provider processing is separate from application transcript retention. An actual candidate profile requires the approved private loader and separate authorization. Future paid activation still requires verified billing bounds, a matching ledger, paid restart authorization, durable stop recovery and provider disclosure. [Gemini API Additional Terms of Service](https://ai.google.dev/gemini-api/terms).
+
+### Owner setup and connectivity command
+
+After separate authorization for synthetic accounting **and** one real request, configure a private owner-readable dotenv file using `.env.example` and the existing key. Set absolute paths for the public `data/candidate.example.yaml` fixture and the original demo ledger. Initialize that ledger explicitly once and issue an owner token using the offline CLI with matching nonsecret settings and fake mode. Keep the key and token out of command history. Supply the private file explicitly to Uvicorn, with any conflicting inherited `ACA_` settings removed since process settings take precedence.
+
+```bash
+uvicorn candidate_agent.app:create_app --factory --env-file "$ACA_DEMO_ENV_FILE" \
+  --host 127.0.0.1 --port 8000 --no-proxy-headers --no-access-log
+```
+
+In another Bash terminal, use one authenticated POST through the normal application pipeline. The hidden token is passed to curl over standard input. Invoke the command once and inspect the protected audit after the response. A timeout may already have consumed the attempt.
+
+```bash
+(
+  read -rsp 'Owner token: ' aca_demo_token
+  printf '\n' >&2
+  printf 'header = "Authorization: Bearer %s"\n' "$aca_demo_token" |
+    curl --disable --config - --noproxy '*' --fail-with-body --silent --show-error \
+      --max-time 65 --header 'Content-Type: application/json' \
+      --data '{"message":"Co opisuje fikcyjny profil testowy?"}' \
+      http://127.0.0.1:8000/v1/chat
+)
+```
+
+### M5A offline verification
+
+The local development branch started at `a971b84ffd422955ff27a425424f42647de61dff` from `origin/main`, with 472 passing tests reported for the baseline. Verification used Python 3.13.18, SQLite 3.54.1 and the pinned project dependencies. The focused run passed 70 tests, including the 22 existing offline SDK transport tests. The single full run passed 490 tests with zero failures and zero skips. The existing Starlette/AnyIO warning remains. `pip check` passed and both the source distribution and wheel built offline. The HTTPS boundary, privacy refusal, accounting and audit checks used mocked networking and disposable ledgers. The owner connectivity command remains unexecuted.

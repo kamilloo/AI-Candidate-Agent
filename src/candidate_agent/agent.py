@@ -6,6 +6,7 @@ import json
 import os
 import stat
 from copy import deepcopy
+from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
@@ -18,6 +19,7 @@ import yaml
 from pydantic import ValidationError
 from yaml.events import AliasEvent
 
+from .config import DEMO_QUESTION, GEMINI_MODEL, Settings, revalidate_settings
 from .models import KnowledgeProfile, ModelAnswer, PrivacyRefusal, PublicEvidence
 from .observability import emit_control_event
 from .security import ControlError, unique_json_object, validate_output_text
@@ -129,7 +131,9 @@ class FakeProvider:
         return deepcopy(self.response)
 
 
-GEMINI_MODEL = "gemini-3.1-flash-lite"
+_DEMO_PROFILE_SHA256 = "f4c7c6a6ad24341ae37d3120e81fc733551f4ec2b94296ce267ce095fbf21cd6"
+_GEMINI_ORIGIN = "https://generativelanguage.googleapis.com"
+_GEMINI_ENDPOINT = f"{_GEMINI_ORIGIN}/v1beta/models/{GEMINI_MODEL}:generateContent"
 MAX_REQUEST_BYTES = 64 * 1024
 PROMPT_SERIALIZATION_MARGIN_BYTES = 1024
 MAX_MODEL_JSON_BYTES = 8192
@@ -226,14 +230,34 @@ def _parse_object(text: str, limit: int) -> dict[str, Any]:
 
 
 class GeminiProvider:
-    """Developer API adapter restricted to an injected offline HTTP transport."""
+    """Developer API adapter for offline tests or the approved local demo."""
 
-    def __init__(self, transport: httpx.MockTransport) -> None:
-        if type(transport) is not httpx.MockTransport:
+    def __init__(self, transport: httpx.MockTransport | None = None, *,
+                 settings: Settings | None = None) -> None:
+        self._settings = settings
+        self.demo_profile: KnowledgeProfile | None = None
+        if settings is None and type(transport) is httpx.MockTransport:
+            self._transport = transport
+            return
+        if settings is None or transport is not None:
             raise ControlError("service_unavailable")
-        self._transport = transport
+        try:
+            settings.require_gemini_demo()
+            revalidate_settings(settings).require_gemini_demo()
+            raw = _read_profile(settings.profile_path)
+            if sha256(raw).hexdigest() != _DEMO_PROFILE_SHA256:
+                raise ProfileError("Demo requires the exact public synthetic fixture")
+            self.demo_profile = _parse_profile(raw)
+        except (ValueError, ProfileError, TypeError, AttributeError):
+            raise ControlError("service_unavailable") from None
+        self._demo_prompt = build_prompt(self.demo_profile, DEMO_QUESTION)
 
     async def generate(self, prompt: ProviderPrompt) -> ProviderOutput:
+        if self._settings is not None:
+            raise ControlError("service_unavailable")
+        return await self._generate(prompt)
+
+    async def _generate(self, prompt: ProviderPrompt) -> ProviderOutput:
         from google import genai
         from google.genai import errors, types
 
@@ -241,21 +265,68 @@ class GeminiProvider:
         remaining = min(58, prompt.deadline - monotonic())
         if remaining <= 0:
             raise ControlError("request_timeout")
+        live = self._settings is not None
+        if live and (prompt.evidence, prompt.question) != (self._demo_prompt.evidence, self._demo_prompt.question):
+            raise ControlError("invalid_question")
+        dispatched = False
 
-        async def offline_request(request: httpx.Request) -> httpx.Response:
-            if len(await request.aread()) > MAX_REQUEST_BYTES:
+        async def bounded_request(request: httpx.Request) -> httpx.Response:
+            nonlocal dispatched
+            body = await request.aread()
+            if (dispatched or request.method != "POST" or str(request.url) != _GEMINI_ENDPOINT
+                    or len(body) > MAX_REQUEST_BYTES):
                 raise ControlError("service_unavailable")
-            return await self._transport.handle_async_request(request)
+            if live:
+                # SDK 3.7.0 emits snake_case here. Use the REST ThinkingConfig field names.
+                data = json.loads(body)
+                thinking = data["generationConfig"]["thinkingConfig"]
+                data["generationConfig"]["thinkingConfig"] = {
+                    "thinkingLevel": thinking["thinking_level"], "includeThoughts": thinking["include_thoughts"],
+                }
+                body = _json(data).encode("utf-8")
+                headers = request.headers.copy()
+                del headers["Content-Length"]
+                headers["Accept-Encoding"] = "identity"
+                request = httpx.Request("POST", request.url, headers=headers, content=body,
+                                        extensions=request.extensions)
+            if len(body) > MAX_REQUEST_BYTES:
+                raise ControlError("service_unavailable")
+            dispatched = True
+            response = await transport.handle_async_request(request)
+            if not live:
+                return response
+            try:
+                if response.status_code != 200:
+                    raise ControlError("service_unavailable")
+                if response.headers.get("Content-Encoding", "identity").lower() != "identity":
+                    raise ControlError("invalid_provider_response")
+                buffer = bytearray()
+                async for chunk in response.aiter_raw():
+                    if len(chunk) > MAX_PROVIDER_BODY_BYTES - len(buffer):
+                        raise ControlError("invalid_provider_response")
+                    buffer.extend(chunk)
+                return httpx.Response(200, text=buffer.decode("utf-8"),
+                                      headers={"Content-Type": "application/json; charset=utf-8"})
+            finally:
+                await response.aclose()
 
         options = types.HttpOptions(
-            base_url="https://generativelanguage.googleapis.com", api_version="v1beta",
+            base_url=_GEMINI_ORIGIN, api_version="v1beta",
             timeout=max(1, int(remaining * 1000)), retry_options=types.HttpRetryOptions(attempts=1),
-            async_client_args={"transport": httpx.MockTransport(offline_request),
+            client_args={"trust_env": False, "follow_redirects": False},
+            async_client_args={"transport": httpx.MockTransport(bounded_request),
                                "trust_env": False, "follow_redirects": False},
         )
         try:
-            async with genai.Client(vertexai=False, api_key="offline-test-key",
-                                    http_options=options).aio as client:
+            async with AsyncExitStack() as stack:
+                transport = (await stack.enter_async_context(httpx.AsyncHTTPTransport(
+                    verify=True, trust_env=False, retries=0,
+                ))) if live else self._transport
+                key = self._settings.provider_api_key.get_secret_value() if live else "offline-test-key"
+                sdk = stack.enter_context(genai.Client(
+                    vertexai=False, api_key=key, http_options=options,
+                ))
+                client = await stack.enter_async_context(sdk.aio)
                 response = await client.models.generate_content(
                     model=GEMINI_MODEL,
                     contents=[types.Content(role="user", parts=[
@@ -265,6 +336,8 @@ class GeminiProvider:
                 )
         except (httpx.TimeoutException, TimeoutError):
             raise ControlError("request_timeout") from None
+        except UnicodeError:
+            raise ControlError("invalid_provider_response") from None
         except (errors.APIError, httpx.HTTPError, ValueError):
             raise ControlError("service_unavailable") from None
 
@@ -418,7 +491,14 @@ class CandidateAgent:
         *, database_worker: DatabaseWorker | None = None,
     ) -> None:
         if (storage.settings.environment == "production" or storage.settings.paid_calls_enabled
-                or storage.settings.provider != "fake"):
+                or storage.settings.provider not in {"fake", "gemini"}):
+            raise ControlError("service_unavailable")
+        live = isinstance(provider, GeminiProvider) and provider._settings is not None
+        if storage.settings.provider == "gemini":
+            if (not live or type(provider) is not GeminiProvider or provider._settings is not storage.settings
+                    or profile != provider.demo_profile):
+                raise ControlError("service_unavailable")
+        elif live:
             raise ControlError("service_unavailable")
         self.storage = storage
         self.profile = profile
@@ -440,6 +520,8 @@ class CandidateAgent:
         # The in-process latch check and provider entry do not suspend.
         # Administrative state is authorized against the preceding SQLite snapshot.
         async with asyncio.timeout(remaining):
+            if self.storage.settings.provider == "gemini":
+                return await self.provider._generate(prompt)
             return await self.provider.generate(prompt)
 
     async def chat(

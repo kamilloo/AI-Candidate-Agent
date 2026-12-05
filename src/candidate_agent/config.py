@@ -1,9 +1,16 @@
 """Validated non-public settings. No configuration is loaded at import time."""
+import re
 from pathlib import Path
 from typing import Annotated, Literal
 
 from pydantic import Field, SecretStr, ValidationError, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
+
+GEMINI_MODEL = "gemini-3.1-flash-lite"
+DEMO_QUESTION = "Co opisuje fikcyjny profil testowy?"
+DEMO_RESERVATION_UNITS = 50_000
+DEMO_INPUT_TOKEN_LIMIT = 16_384
+DEMO_OUTPUT_TOKEN_LIMIT = 1_000
 
 
 class ConfigurationError(RuntimeError):
@@ -19,6 +26,8 @@ class Settings(BaseSettings):
     environment: Literal["development", "test", "production"] = "development"
     provider: Literal["fake", "gemini"] = "fake"
     paid_calls_enabled: bool = False
+    gemini_free_tier_confirmed: bool = False
+    gemini_synthetic_accounting_approved: bool = False
     database_path: Path = Path("private/agent.db")
     profile_path: Path = Path("data/candidate.example.yaml")
     provider_api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
@@ -63,9 +72,31 @@ class Settings(BaseSettings):
                 raise ValueError("Billable bounds are missing")
             # Complete billing and restart authorization remain release gates.
             raise ValueError("Production startup is disabled through milestone M2B")
-        if self.provider != "fake" or self.paid_calls_enabled:
-            raise ValueError("Through M2B, only the offline fake provider is permitted")
+        if self.paid_calls_enabled is not False:
+            raise ValueError("Paid calls are disabled")
+        if self.provider == "gemini":
+            self.require_gemini_demo()
+        elif self.gemini_free_tier_confirmed or self.gemini_synthetic_accounting_approved:
+            raise ValueError("Gemini demo approvals require the Gemini provider")
         return self
+
+    def require_gemini_demo(self) -> None:
+        key = self.provider_api_key
+        if (self.environment != "development" or self.provider != "gemini"
+                or self.paid_calls_enabled is not False
+                or self.gemini_free_tier_confirmed is not True
+                or self.gemini_synthetic_accounting_approved is not True
+                or self.model != GEMINI_MODEL or not isinstance(key, SecretStr)
+                or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", key.get_secret_value())
+                or self.fixed_cost_microusd != DEMO_RESERVATION_UNITS
+                or self.max_billable_input_tokens != DEMO_INPUT_TOKEN_LIMIT
+                or self.max_billable_output_tokens != DEMO_OUTPUT_TOKEN_LIMIT):
+            raise ValueError("Gemini demonstration requirements are incomplete")
+
+
+def revalidate_settings(settings: Settings) -> Settings:
+    """Validate injected settings, including copies made without Pydantic validation."""
+    return Settings.model_validate({name: getattr(settings, name) for name in Settings.model_fields})
 
 
 def load_settings(*, env_file: Path | None = None) -> Settings:

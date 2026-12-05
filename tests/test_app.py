@@ -102,7 +102,7 @@ def test_startup_is_fail_closed(settings, failure, monkeypatch):
         options.clear()
         monkeypatch.setenv("ACA_ENVIRONMENT", "invalid-secret-setting")
     app = api.create_app(**options)
-    with pytest.raises(ConfigurationError, match="^Nie można uruchomić usługi w trybie offline\\.$"):
+    with pytest.raises(ConfigurationError, match="^Nie można uruchomić usługi w wybranym trybie\\.$"):
         with TestClient(app):
             pytest.fail("Invalid configuration unexpectedly started")
     if failure == "missing_database":
