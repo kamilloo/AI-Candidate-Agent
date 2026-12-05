@@ -84,6 +84,8 @@ Authenticate with the same restricted bearer token. Return only `expires_at` (UT
 ## Deadline and metrics
 Start a monotonic deadline at request entry. Reserve time for DB finalization and validation; pass remaining deadline to provider and cap all local waits. On timeout retain the full fixed reservation; no refunds under any outcome. Configure reverse proxy/client timeout above app limit. Cancellation cannot guarantee provider cancellation or no billing.
 
+M3 must keep SQLite off the HTTP event loop and enforce the ingress deadline through response delivery. A committed validated answer records the audit outcome. A separate response outcome records timeouts and whether the application attempted delivery. See [M2B.1 deadline and audit behavior](DEVELOPMENT.md#deadline-audit-and-response-delivery-m01).
+
 No metrics API or owner web session. Inspect aggregate operational information offline from structured events and SQLite records; distinguish estimates from permanently committed cost.
 
 ## Correlation and auditing

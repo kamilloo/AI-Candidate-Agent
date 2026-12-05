@@ -1,4 +1,5 @@
 import asyncio
+import sys
 from hashlib import sha256
 
 import pytest
@@ -221,3 +222,11 @@ def test_approval_checks_metadata_and_inventory_even_with_matching_hash(
     monkeypatch.setattr(agent, "_APPROVED_PROFILE_SHA256", sha256(path.read_bytes()).hexdigest())
     with pytest.raises(ProfileError, match="approved source or evidence inventory"):
         load_approved_profile(path)
+
+
+@pytest.mark.skipif(sys.platform != "linux", reason="Linux FIFO behavior")
+def test_fifo_is_rejected_without_waiting_for_a_writer(tmp_path):
+    path = tmp_path / "profile.fifo"
+    agent.os.mkfifo(path)
+    with pytest.raises(ProfileError, match="regular file"):
+        load_profile(path)
