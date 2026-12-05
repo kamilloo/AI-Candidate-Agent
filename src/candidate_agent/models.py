@@ -1,8 +1,10 @@
 """Strict request, response and knowledge schemas."""
+from uuid import UUID
+
 from typing import Annotated, Literal
 
 from pydantic import (
-    BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, TypeAdapter, field_validator,
+    AwareDatetime, BaseModel, ConfigDict, Field, HttpUrl, StringConstraints, TypeAdapter, field_validator,
     model_validator,
 )
 
@@ -127,3 +129,51 @@ class PublicEvidence(BaseModel):
 
     id: str
     source: str = Field(repr=False)
+
+
+class ChatResponse(BaseModel):
+    model_config = _PROFILE_CONFIG
+
+    request_id: UUID
+    status: AnswerStatus | Literal["privacy_restricted"]
+    answer: str = Field(repr=False)
+    evidence: tuple[PublicEvidence, ...]
+
+
+class AccessResponse(BaseModel):
+    model_config = _PROFILE_CONFIG
+
+    request_id: UUID
+    expires_at: AwareDatetime
+    max_queries: int
+    remaining_queries: int
+
+
+class HealthResponse(BaseModel):
+    model_config = _PROFILE_CONFIG
+
+    status: Literal["ok"] = "ok"
+
+
+ErrorCode = Literal[
+    "invalid_credential", "credential_expired", "insufficient_scope", "body_too_large",
+    "unsupported_media_type", "invalid_question", "rate_limited", "credential_quota_exhausted",
+    "global_call_limit", "cost_limit", "invalid_provider_response", "service_unavailable",
+    "request_timeout", "not_found", "method_not_allowed",
+]
+RecoveryAction = Literal["request_new_token", "retry_later", "contact_owner"]
+
+
+class ErrorDetail(BaseModel):
+    model_config = _PROFILE_CONFIG
+
+    code: ErrorCode
+    message: str
+    recovery_action: RecoveryAction | None = None
+
+
+class ErrorResponse(BaseModel):
+    model_config = _PROFILE_CONFIG
+
+    request_id: UUID
+    error: ErrorDetail

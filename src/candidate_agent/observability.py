@@ -1,4 +1,5 @@
 """Request correlation and safe metadata-only event foundation."""
+import logging
 from contextvars import ContextVar
 from time import monotonic_ns
 from typing import Callable
@@ -18,6 +19,9 @@ def configure_logging() -> None:
     """Use the approved structlog dependency, with no silent fallback."""
     import structlog
 
+    for name in ("uvicorn.access", "httpx", "httpcore", "google.genai"):
+        logging.getLogger(name).setLevel(logging.CRITICAL + 1)
+
     structlog.configure(
         processors=[structlog.processors.add_log_level,
                     structlog.processors.TimeStamper(fmt="iso", utc=True),
@@ -28,13 +32,13 @@ def configure_logging() -> None:
 
 
 def emit_event(event: str, *, request_id: str, status_code: int | None,
-               elapsed_ms: int, outcome: str) -> None:
+               elapsed_ms: int, outcome: str, delivery: str | None = None) -> None:
     """Narrow allowlist of fields; never accept arbitrary request payloads."""
     import structlog
 
     structlog.get_logger().info(event, request_id=request_id,
                                 status_code=status_code, elapsed_ms=elapsed_ms,
-                                outcome=outcome)
+                                outcome=outcome, delivery=delivery)
 
 
 class RequestCorrelationMiddleware:
@@ -50,13 +54,14 @@ class RequestCorrelationMiddleware:
             return
         request_id = str(uuid4())
         token = _request_id.set(request_id)
-        scope.setdefault("state", {})["request_id"] = request_id
+        state = scope.setdefault("state", {})
         started = monotonic_ns()
+        state.update(request_id=request_id, request_started=started / 1_000_000_000)
         status_code = None
-        outcome = "interrupted"
+        response_complete = False
 
         async def send_with_id(message: Message) -> None:
-            nonlocal status_code
+            nonlocal status_code, response_complete
             if message["type"] == "http.response.start":
                 status_code = message["status"]
                 headers = [(k, v) for k, v in message.get("headers", [])
@@ -64,16 +69,28 @@ class RequestCorrelationMiddleware:
                 message = {**message, "headers": [*headers,
                            (b"x-request-id", request_id.encode("ascii"))]}
             await send(message)
+            if message["type"] == "http.response.body" and not message.get("more_body", False):
+                response_complete = True
 
         try:
             await self.app(scope, receive, send_with_id)
-            outcome = "completed" if status_code is not None else "interrupted"
         finally:
             try:
+                outcome = "interrupted"
+                if status_code == 504 or state.get("response_timed_out"):
+                    outcome = "timeout"
+                elif response_complete:
+                    outcome = "completed"
+                delivery = "completed" if response_complete else (
+                    "not_attempted" if status_code is None else "attempted"
+                )
                 self.event_sink("request_completed", request_id=request_id,
                                 status_code=status_code,
                                 elapsed_ms=(monotonic_ns() - started) // 1_000_000,
-                                outcome=outcome)
+                                outcome=outcome, delivery=delivery)
+            except Exception:
+                # The operational sink has no authority over an HTTP response.
+                pass
             finally:
                 _request_id.reset(token)
 
@@ -85,7 +102,7 @@ def emit_control_event(
     output_tokens: int | None = None, known_estimate_microusd: int | None = None,
     elapsed_ms: int | None = None, model: str | None = None,
     reported_total_tokens: int | None = None, reported_output_tokens: int | None = None,
-    potential_output_tokens: int | None = None,
+    potential_output_tokens: int | None = None, pending_jobs: int | None = None,
 ) -> None:
     """Emit internal control codes and server-generated correlation IDs only."""
     import structlog
@@ -103,9 +120,14 @@ def emit_control_event(
                        ("known_estimate_microusd", known_estimate_microusd), ("model", model),
                        ("reported_total_tokens", reported_total_tokens),
                        ("reported_output_tokens", reported_output_tokens),
-                       ("potential_output_tokens", potential_output_tokens)):
+                       ("potential_output_tokens", potential_output_tokens),
+                       ("pending_jobs", pending_jobs)):
         if value is not None:
             fields[key] = value
     if event == "privacy_request_blocked":
         fields.update(status="privacy_restricted", llm_called=False, cost_usd=0)
-    structlog.get_logger().info(event, **fields)
+    try:
+        structlog.get_logger().info(event, **fields)
+    except Exception:
+        # Protected audit persistence is enforced separately by Storage.
+        pass

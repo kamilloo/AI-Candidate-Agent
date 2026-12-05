@@ -58,6 +58,7 @@ The project is developed as part of the Forward Deployed Engineer recruitment as
 - [Requirements](docs/REQUIREMENTS.md)
 - [Architecture](docs/ARCHITECTURE.md)
 - [API Design](docs/API_DESIGN.md)
+- [Local REST API startup](docs/DEVELOPMENT.md#m3-local-rest-api)
 - [SQLite Design](docs/SQLITE_DESIGN.md)
 - [Security Design](docs/SECURITY_DESIGN.md)
 - [Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
@@ -65,11 +66,11 @@ The project is developed as part of the Forward Deployed Engineer recruitment as
 
 ## Project status
 
-**Current stage: Approved v1.4 MVP design baseline.**
+**Current stage: M3 offline REST API available for local verification.**
 
 Implementation target: 255 minutes plus 45 minutes contingency. Planned deployment: https://ai-candidate-agent.kamilpietka.dev (not yet live). The actual CV, candidate profile, credentials and audit data remain outside public Git.
 
-Application implementation, runtime testing and deployment have not started. AGENTS.md is the next preparatory step.
+Production startup and paid Gemini execution are disabled. The browser chat and deployment remain later milestones.
 
 ## Related project
 
