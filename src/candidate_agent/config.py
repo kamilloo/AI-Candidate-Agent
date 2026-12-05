@@ -28,6 +28,8 @@ class Settings(BaseSettings):
     paid_calls_enabled: bool = False
     gemini_free_tier_confirmed: bool = False
     gemini_synthetic_accounting_approved: bool = False
+    gemini_profile: Literal["synthetic", "candidate"] = "synthetic"
+    gemini_candidate_data_authorized: bool = False
     database_path: Path = Path("private/agent.db")
     profile_path: Path = Path("data/candidate.example.yaml")
     provider_api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
@@ -76,7 +78,8 @@ class Settings(BaseSettings):
             raise ValueError("Paid calls are disabled")
         if self.provider == "gemini":
             self.require_gemini_demo()
-        elif self.gemini_free_tier_confirmed or self.gemini_synthetic_accounting_approved:
+        elif (self.gemini_free_tier_confirmed or self.gemini_synthetic_accounting_approved
+              or self.gemini_profile != "synthetic" or self.gemini_candidate_data_authorized):
             raise ValueError("Gemini demo approvals require the Gemini provider")
         return self
 
@@ -86,8 +89,10 @@ class Settings(BaseSettings):
                 or self.paid_calls_enabled is not False
                 or self.gemini_free_tier_confirmed is not True
                 or self.gemini_synthetic_accounting_approved is not True
+                or self.gemini_profile not in ("synthetic", "candidate")
+                or self.gemini_candidate_data_authorized is not (self.gemini_profile == "candidate")
                 or self.model != GEMINI_MODEL or not isinstance(key, SecretStr)
-                or not re.fullmatch(r"[A-Za-z0-9_-]{1,256}", key.get_secret_value())
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", key.get_secret_value())
                 or self.fixed_cost_microusd != DEMO_RESERVATION_UNITS
                 or self.max_billable_input_tokens != DEMO_INPUT_TOKEN_LIMIT
                 or self.max_billable_output_tokens != DEMO_OUTPUT_TOKEN_LIMIT):

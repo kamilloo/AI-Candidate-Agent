@@ -244,10 +244,13 @@ class GeminiProvider:
         try:
             settings.require_gemini_demo()
             revalidate_settings(settings).require_gemini_demo()
-            raw = _read_profile(settings.profile_path)
-            if sha256(raw).hexdigest() != _DEMO_PROFILE_SHA256:
-                raise ProfileError("Demo requires the exact public synthetic fixture")
-            self.demo_profile = _parse_profile(raw)
+            if settings.gemini_profile == "candidate":
+                self.demo_profile = load_approved_profile(settings.profile_path)
+            else:
+                raw = _read_profile(settings.profile_path)
+                if sha256(raw).hexdigest() != _DEMO_PROFILE_SHA256:
+                    raise ProfileError("Demo requires the exact public synthetic fixture")
+                self.demo_profile = _parse_profile(raw)
         except (ValueError, ProfileError, TypeError, AttributeError):
             raise ControlError("service_unavailable") from None
         self._demo_prompt = build_prompt(self.demo_profile, DEMO_QUESTION)
@@ -266,8 +269,11 @@ class GeminiProvider:
         if remaining <= 0:
             raise ControlError("request_timeout")
         live = self._settings is not None
-        if live and (prompt.evidence, prompt.question) != (self._demo_prompt.evidence, self._demo_prompt.question):
-            raise ControlError("invalid_question")
+        if live:
+            if prompt.evidence != self._demo_prompt.evidence:
+                raise ControlError("service_unavailable")
+            if self._settings.gemini_profile == "synthetic" and prompt.question != self._demo_prompt.question:
+                raise ControlError("invalid_question")
         dispatched = False
 
         async def bounded_request(request: httpx.Request) -> httpx.Response:

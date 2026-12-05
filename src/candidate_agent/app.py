@@ -98,6 +98,7 @@ def _chat_presentation(settings: Settings, synthetic_reservation: int) -> dict[s
         "sdk_output_tokens": MAX_GENERATED_TOKENS,
         "future_model": GEMINI_MODEL,
         "gemini_demo": settings.provider == "gemini",
+        "gemini_candidate": settings.provider == "gemini" and settings.gemini_profile == "candidate",
         "demo_question": DEMO_QUESTION,
         "demo_reservation_units": synthetic_reservation,
         "demo_budget_units": settings.global_max_cost_microusd,
