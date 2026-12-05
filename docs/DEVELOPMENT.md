@@ -322,3 +322,67 @@ The isolated reviewed commit `0a3ed80bba9354286cf9db647ef7dba1d088d2d0` reproduc
 `pip check` passed. The source distribution and wheel built offline with Python 3.13.18. The installed-wheel smoke test used a disposable synthetic ledger and verified health, chat, access, OpenAPI and Swagger HTML over loopback. Both SHA-384 values matched the pinned asset bytes saved during M3 verification. Actual browser execution remains a separate M5 gate.
 
 All M3 release gates remain in force. Paid execution and production startup remain disabled, and no real provider requests were made.
+
+## M4 Polish recruitment chat
+
+Start the local offline app and issue a synthetic reviewer token using [the M3 setup](#m3-local-rest-api). Open `http://127.0.0.1:8000/`, enter the token and select **Sprawdź dostęp**. The Polish interface includes a privacy and audit disclosure before the question editor, a responsive single-question form, the latest result and evidence, quota status, recovery and an expandable public assumptions panel. English is used for source and technical documentation.
+
+### Runtime assumptions and assets
+
+| Displayed information | Source |
+|---|---|
+| Polish language, question/body limits, server deadline, rates, default token lifetime and allowance, global ceilings and retention | Explicit allowlist from validated Settings. The browser receives the question limit, rolling-window length and effective deadline with a three-second response margin as scalar attributes. |
+| Assigned allowance, remaining attempts and expiration | Last successful access response. Expiry is formatted in Poland's local time zone. The snapshot becomes potentially outdated when chat submission starts. Deliberate refresh has its own rate limit. |
+| Fixed per-attempt amount | Validated SQLite startup ledger. The page labels this amount as a synthetic reservation for offline testing. |
+| Serialized request and response bytes, structured JSON and claim bounds, generation setting | Agent constants and the claim schema. The separate SDK limits belong to the offline adapter under test. The generation setting is not a verified billable-token ceiling. |
+| Current mode and intended model | Production startup and paid execution are gated. The interface describes a simulated provider and names the future model. The conditional 5,596 micro-USD calculation is never rendered as an approved cost. |
+
+The template uses Jinja2 package loading with HTML autoescaping. Lifespan pre-renders the public HTML and reads the two fixed package assets. The three files are included in the source distribution and wheel and load independently of the working directory. Fixed CSS and JavaScript routes send complete response bodies through the M3 boundary. There is no directory mount or business endpoint. Root CSP permits only same-origin scripts, styles and connections in addition to the restrictive defaults. It allows neither inline nor evaluated chat scripts. Swagger retains its existing route-specific CSP, integrity values and authorization settings.
+
+### Browser security and interaction
+
+The password form has no named token field and uses a blocked native form action. A successful access check clears the original field. The active bearer remains in the JavaScript closure; requests omit cookies, reject redirects and use same-origin mode and no-store. Clearing access, a 401, a new page load and back-forward restoration invalidate the credential and clear sensitive UI state. A session generation and request-specific controller discard stale results. App code does not write tokens to persistent browser storage. Browser or password-manager persistence remains outside the application's control.
+
+The editor counts Unicode code points and sends the current question only. It suppresses repeated submissions and supports aborting the current browser wait. An abort cannot guarantee that the server or provider stopped work or billing. Answers and evidence are inserted as text, including approved profile URLs. A privacy refusal retains the exact API message and explains the provider-attempt and rolling-rate distinction. Error copy is selected from known codes. Invalid responses and network errors get safe general messages. The request ID is visible only when the server's JSON UUID and response header agree. Copy actions use the Clipboard API with a selectable-text fallback. Recovery uses the existing recruitment correspondence and includes at most that UUID.
+
+The notice distinguishes protected application transcripts from operational accounting and explains the effective deletion deadline for application storage and controlled backups. Offline requests are handled within the application. Provider-side data processing and retention must be reviewed and disclosed before any real activation.
+
+### Requirement coverage and release limits
+
+| Trace | M4 component coverage |
+|---|---|
+| FR-01/10/15/17, AC-01/17/25/26/28, SEC-11 | Polish browser form, authenticated REST requests, code-point counter, unchanged backend validation/privacy, text-only answers and evidence. |
+| FR-18/19, UI-01, PERF-06, ACCESS-01/02, AC-20/24 | Runtime-derived presentation, quota snapshots, independent rate countdowns, recovery guidance and a copyable request ID. |
+| OBS-05, AC-19/21/24 | Privacy and audit notice before submission, offline retention and owner access disclosure, no administrative route, no persistent application token storage or public profile data. |
+
+All existing production gates remain required, including approved profile verification, exact account/model availability, complete billing bounds and compatible ledger, SDK wire/schema verification, single-use paid restart authorization, critical executor and dual persistence recovery, provider disclosure, actual Swagger browser execution, M5 acceptance, M6 external verification and explicit owner authorization. No production service or provider request is needed to verify the M4 interface.
+
+### M4 verification results
+
+The isolated public `main` baseline at `284b650c1136247f9a7f64957366d3c29460bf39` reproduced 463 passes. The final `python -m pytest -q -rs` run passed **469 tests**, six more than the baseline, with zero failures, zero skips and the existing Starlette/AnyIO warning. All 22 mocked SDK transport cases still execute. The earlier full run exposed a prompt preflight regression caused by caching a derived limit. The final code derives both enforcement and presentation from the same runtime cap, and the original reservation/finalization regression passes without changes.
+
+Dependency consistency passed with `pip check`. The source and wheel built offline with Python 3.13.18. The source archive includes the template, CSS and JavaScript. An installed wheel started under Uvicorn from a different working directory and verified the root template, packaged CSS/JS and CSP, health, authenticated chat, access, OpenAPI and Swagger HTML. No live provider requests were made.
+
+Browser checks ran against localhost in disposable Chrome 158.0.8127.88 using DevTools interactions, a synthetic profile, an offline fake provider and a disposable ledger. Actual browser execution covered:
+
+- CSS and JavaScript under the chat CSP, a 1240 by 900 desktop viewport and a 375 by 812 mobile viewport without horizontal overflow, keyboard navigation and Enter submission, and disclosures shown before typing a question.
+- Valid, invalid, expired, zero-allowance and exhausted token flows, explicit access refresh, assigned allowance, stale snapshots and separate rate-limit countdowns without retries.
+- Loading and duplicate-submission protection, all five answer statuses, exact privacy refusal, evidence labels, literal HTML-looking answer text and plain profile links. A 500-emoji question reached the API, and a 501-emoji question was blocked by the form.
+- Actual browser cancellation and simulated offline delivery, a non-JSON response and inconsistent request IDs, late access and chat responses after logout, reload and browser Back navigation, request and recovery copying, and the selectable-text fallback.
+- Empty application-controlled local and session storage, IndexedDB, Cache API and cookies, no token in requested URLs, and no application console output or chat CSP errors.
+
+Chrome did not perform a native back-forward cache restore during the Back check. A synthetic persisted `pageshow` event exercised the clearing handler inside Chrome. Native cache restoration and cross-browser checks remain M5 acceptance items. Swagger HTML delivery was verified; actual Swagger browser execution remains an independent M5 gate.
+
+## M4.1 Browser quota and request lifecycle
+
+A verified reviewer can still submit a question after provider allowance is exhausted. The browser displays replacement-token or shared-budget guidance. The API decides whether to return a privacy refusal without a provider reservation or reject a professional question at the applicable provider ceiling. Both requests still go through rolling chat admission.
+
+Chat timeout, cancellation and uncertain delivery explain that an attempt may already be consumed and that manual resubmission starts a new request. The allowance snapshot may be stale until the reviewer selects **Odśwież limit**. Chat and access continue to use independent rate buckets.
+
+The answer retains its chat request ID after an access refresh. The access panel shows the latest access request ID. Recovery copying uses the ID of the latest operation when its JSON UUID agrees with the response header. The generated recovery text contains generic guidance and at most that UUID.
+
+The full suite passed 472 tests with zero failures and zero skips, up from 469 at the reviewed M4 baseline. The existing Starlette/AnyIO deprecation warning remains. Three HTTP regressions cover lifetime, global call and global cost exhaustion. They verify privacy refusal without an extra provider call, audit transcript or reservation, followed by the applicable professional-question rejection.
+
+Headless Chrome 158.0.8127.88 ran against a disposable localhost instance with a synthetic profile and a fake provider. It verified the zero-allowance flow, duplicate submission protection, manual refresh, separate request IDs, mismatched access ID rejection, clipboard copying and fallback. It also verified cancellation, an accelerated browser timer, and simulated offline delivery. Cancellation and timeout retained attempts that were already reserved. The checks observed no automatic retry or refresh.
+
+`pip check` passed. The source distribution and wheel built, and the installed-wheel HTTP smoke passed from a different working directory. It checked the packaged interface and asset headers, health, authenticated access and chat, OpenAPI and Swagger HTML. The production gates above still apply, including native back-forward cache, cross-browser and authenticated Swagger verification in M5.

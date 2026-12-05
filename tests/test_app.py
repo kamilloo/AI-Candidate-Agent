@@ -278,6 +278,45 @@ def test_private_questions_are_refused_without_transcripts(settings, fake_provid
     assert fake_provider.calls == 0 and usage(storage) == (0, 0)
 
 
+@pytest.mark.parametrize(("ceiling", "options", "recovery"), [
+    ("credential_quota_exhausted", {}, "request_new_token"),
+    ("global_call_limit", {"global_max_calls": 1, "default_token_calls": 1}, "contact_owner"),
+    ("cost_limit", {"global_max_cost_microusd": 50_000}, "contact_owner"),
+])
+def test_exhausted_provider_allowance_still_permits_privacy_refusal(
+    settings, fake_provider, ceiling, options, recovery,
+):
+    lifetime = ceiling == "credential_quota_exhausted"
+    settings = settings.model_copy(update=options)
+    storage, issued, auth = ledger(settings, max_calls=0 if lifetime else None)
+    with TestClient(api.create_app(settings=settings, provider=fake_provider)) as client:
+        if not lifetime:
+            spender = storage.create_token()
+            headers = {"Authorization": f"Bearer {spender.token}"}
+            assert client.post("/v1/chat", headers=headers, json=QUESTION).status_code == 200
+        access = client.get("/v1/access", headers=auth)
+        assert access.status_code == 200
+        assert access.json()["remaining_queries"] == issued.credential.max_queries
+
+        private = client.post("/v1/chat", headers=auth, json={
+            "message": "Jaki jest prywatny adres kandydata?",
+        })
+        assert private.status_code == 200
+        assert private.json() == {
+            "request_id": private.headers["X-Request-ID"], **PrivacyRefusal().model_dump(mode="json"),
+        }
+        rejected = client.post("/v1/chat", headers=auth, json=QUESTION)
+        assert error(rejected, 429, ceiling)["recovery_action"] == recovery
+        assert "Retry-After" not in rejected.headers
+
+    spent = 0 if lifetime else 1
+    assert fake_provider.calls == spent and usage(storage) == (spent, spent * 50_000)
+    assert storage.authenticate(issued.token).queries_used == 0
+    assert sql(storage, "SELECT count(*) FROM question_audit") == [(spent,)]
+    assert sql(storage, "SELECT bucket, count(*) FROM rate_events WHERE credential_id=? GROUP BY bucket",
+               (issued.credential.id,)) == [("access", 1), ("chat", 2)]
+
+
 @pytest.mark.parametrize(("answer_text", "identifier", "status"), [
     (f"Profil GitHub: {LINK}", "CON-001", 200),
     ("Kandydat ma prywatny adres synthetic@example.invalid.", "CON-001", 502),
@@ -428,7 +467,9 @@ def test_routes_openapi_csp_and_controlled_method_errors(settings):
         assert "Retry-After" in chat["responses"]["429"]["headers"]
         assert "X-Request-ID" in chat["responses"]["200"]["headers"]
         assert str(storage.path) not in json.dumps(spec)
-        assert {route.path for route in app.routes} == {"/", "/docs", "/openapi.json", *spec["paths"]}
+        assert {route.path for route in app.routes} == {
+            "/", "/docs", "/openapi.json", "/static/styles.css", "/static/chat.js", *spec["paths"],
+        }
         for path in ("/admin", "/v1/transcripts", "/v1/tokens", "/metrics", "/docs/oauth2-redirect", "/redoc", "/v1/health/"):
             error(client.get(path), 404, "not_found")
         method = client.get("/v1/chat")
