@@ -21,7 +21,7 @@ from yaml.events import AliasEvent
 from .models import KnowledgeProfile, ModelAnswer, PrivacyRefusal, PublicEvidence
 from .observability import emit_control_event
 from .security import ControlError, unique_json_object, validate_output_text
-from .storage import ATTEMPT_ERRORS, PreparedChat, Reservation, Storage, ValidatedAnswer
+from .storage import ATTEMPT_ERRORS, DatabaseWorker, PreparedChat, Reservation, Storage, ValidatedAnswer
 
 MAX_PROFILE_BYTES = 64 * 1024
 _APPROVED_PROFILE_SHA256 = "95755738c26df18780863ef91abb0a77c99b864664fdf639056124e0cc758f9c"
@@ -408,19 +408,27 @@ def _observe_usage(raw: object, storage: Storage, reserved: int) -> ObservedUsag
 
 
 class CandidateAgent:
-    def __init__(self, storage: Storage, profile: KnowledgeProfile, provider: Provider) -> None:
+    def __init__(
+        self, storage: Storage, profile: KnowledgeProfile, provider: Provider,
+        *, database_worker: DatabaseWorker | None = None,
+    ) -> None:
         if (storage.settings.environment == "production" or storage.settings.paid_calls_enabled
                 or storage.settings.provider != "fake"):
             raise ControlError("service_unavailable")
         self.storage = storage
         self.profile = profile
         self.provider = provider
+        self.database_worker = database_worker
         self._in_flight: set[asyncio.Task[dict[str, Any] | ProviderOutput]] = set()
 
     async def _invoke(
         self, prompt: ProviderPrompt, reservation: Reservation,
     ) -> dict[str, Any] | ProviderOutput:
-        self.storage._check_dispatch_stop(reservation)
+        if self.database_worker is None:
+            self.storage._check_dispatch_stop(reservation)
+        else:
+            await self.database_worker.run(prompt.deadline, self.storage._check_dispatch_stop, reservation)
+            self.storage.check_dispatch_latch()
         remaining = prompt.deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError
@@ -436,7 +444,12 @@ class CandidateAgent:
         limit = started + self.storage.settings.timeout_seconds
         deadline = limit if deadline is None else min(limit, deadline)
         try:
-            prepared = self.storage.prepare_chat(token, request_id, body)
+            if self.database_worker is None:
+                prepared = self.storage.prepare_chat(token, request_id, body)
+            else:
+                prepared = await self.database_worker.run(
+                    deadline, self.storage.prepare_chat, token, request_id, body,
+                )
             if isinstance(prepared, PrivacyRefusal):
                 if monotonic() >= deadline:
                     raise ControlError("request_timeout")
@@ -455,7 +468,14 @@ class CandidateAgent:
         def elapsed_ms() -> int:
             return max(0, int((monotonic() - started) * 1000))
 
-        if not self.storage._claim_dispatch(prepared, elapsed_ms=elapsed_ms()):
+        claim_options = {"elapsed_ms": elapsed_ms()}
+        if self.database_worker is None:
+            claimed = self.storage._claim_dispatch(prepared, **claim_options)
+        else:
+            claimed = await self.database_worker.run(
+                deadline, self.storage._claim_dispatch, prepared, **claim_options,
+            )
+        if not claimed:
             raise ControlError("service_unavailable")
 
         usage = ObservedUsage()
@@ -501,18 +521,34 @@ class CandidateAgent:
         except Exception:
             outcome = "provider_error"
 
+        stop = usage.bound_violation or usage.conflicting
+        if stop:
+            # Latch before yielding to the persistence worker. Other requests may
+            # already have completed a SQLite stop check and be queued to resume.
+            self.storage.latch_billing_stop()
+            for invocation in self._in_flight:
+                invocation.cancel()
+        options = {
+            "outcome": outcome, "answer": result[0] if outcome == "success" else None,
+            "elapsed_ms": elapsed_ms(), "input_tokens": usage.input_tokens,
+            "output_tokens": usage.output_tokens, "known_estimate_microusd": usage.known_estimate_microusd,
+            "model": GEMINI_MODEL if isinstance(self.provider, GeminiProvider) else None,
+            "success_deadline": deadline, "usage_conflict": usage.conflicting,
+        }
         try:
-            finalized = self.storage.finalize(
-                reservation, outcome=outcome, answer=result[0] if outcome == "success" else None,
-                elapsed_ms=elapsed_ms(), input_tokens=usage.input_tokens,
-                output_tokens=usage.output_tokens, known_estimate_microusd=usage.known_estimate_microusd,
-                model=GEMINI_MODEL if isinstance(self.provider, GeminiProvider) else None,
-                success_deadline=deadline, usage_conflict=usage.conflicting,
-            )
+            if self.database_worker is None:
+                finalized = self.storage.finalize(reservation, **options)
+            else:
+                # A detached failure/stop may finish under its own short
+                # cleanup budget. No successful response uses that budget.
+                audit_deadline = deadline if outcome == "success" else monotonic() + 1
+                if stop:
+                    audit_deadline = monotonic() + 2
+                finalized = await self.database_worker.run(
+                    audit_deadline, self.storage.finalize, reservation, **options,
+                    critical=stop, finish_if_abandoned=True,
+                )
         finally:
-            if usage.bound_violation or usage.conflicting:
-                for invocation in self._in_flight:
-                    invocation.cancel()
             if usage.conflicting or (usage.invalid and usage.bound_violation):
                 emit_control_event(
                     "provider_usage_anomaly", started_ns=monotonic_ns(), elapsed_ms=elapsed_ms(),

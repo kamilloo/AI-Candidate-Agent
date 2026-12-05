@@ -25,8 +25,12 @@ def generate_token() -> str:
     return secrets.token_urlsafe(32)
 
 
+def valid_token_format(token: str) -> bool:
+    return isinstance(token, str) and re.fullmatch(r"[A-Za-z0-9_-]{43}", token) is not None
+
+
 def token_digest(token: str) -> str:
-    if not isinstance(token, str) or not re.fullmatch(r"[A-Za-z0-9_-]{43}", token):
+    if not valid_token_format(token):
         raise ControlError("invalid_credential")
     return hashlib.sha256(token.encode("ascii")).hexdigest()
 
@@ -63,7 +67,7 @@ def unique_json_object(pairs: list[tuple[str, Any]]) -> dict[str, Any]:
 
 
 def validate_question(body: bytes, settings: Settings) -> str:
-    """Validate an already bounded body. M3 will bound streaming reads."""
+    """Validate an already bounded body after rolling admission."""
     if len(body) > settings.max_body_bytes:
         raise ControlError("body_too_large")
     try:

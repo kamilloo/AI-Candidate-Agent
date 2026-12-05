@@ -222,3 +222,72 @@ For structured output, the captured request includes the full Pydantic-generated
 Reproduced 336 passing tests at the reviewed commit `bd0faf88f45f1629681ee10264149807aa14336d`. The final `python -m pytest -q -rs` run passed **375 tests**, 39 more than the baseline, with zero failures and zero skips. The existing Starlette/AnyIO deprecation warning remains. All 22 mocked SDK transport cases still execute. Dependency consistency passed for all 45 installed packages. The source distribution and wheel built offline from the project manifest. Tests ran on Python 3.13.18 and SQLite 3.54.1 with synthetic records. The first focused run used a cross-claim example that the existing privacy rule already rejected in isolation. The final regression uses fragments that each pass on their own and are rejected when assembled.
 
 Paid execution and production startup remain disabled. The private-profile smoke test, exact account and model availability, complete defensible input and combined output billing bounds, matching approved SQLite reservation, paid restart authorization and dual persistence failure recovery, M3 HTTP deadline/body limits and logging, M5 grounding/security/functional evaluation, M6 infrastructure verification, and explicit owner approval for live calls remain release gates. Live compatibility of the SDK serialization and complete schema is also outstanding.
+
+## M3 local REST API
+
+### Startup and programmatic use
+
+Use the repository root and an installed project environment. Create a disposable ledger and issue the synthetic review token offline. The fixed cost below is solely for offline accounting tests.
+
+```sh
+umask 077
+export ACA_ENVIRONMENT=development
+export ACA_PROVIDER=fake
+export ACA_PAID_CALLS_ENABLED=false
+export ACA_PROFILE_PATH="$PWD/data/candidate.example.yaml"
+export ACA_DATABASE_PATH="$(mktemp -d)/agent.db"
+export ACA_FIXED_COST_MICROUSD=50000
+python -m candidate_agent.ops init-db
+python -m candidate_agent.ops create-token --valid-days 7 --max-calls 50
+python -m uvicorn candidate_agent.app:create_app --factory --host 127.0.0.1 --port 8000 \
+  --workers 1 --no-access-log --no-proxy-headers --log-level warning --timeout-graceful-shutdown 5
+```
+
+In a second terminal assign the synthetic token without putting it into shell history. These requests use the loopback address and omit the credential from the URL.
+
+```sh
+read -rs REVIEWER_TOKEN
+APP_URL=http://127.0.0.1:8000
+curl -fsS --max-time 65 "$APP_URL/v1/chat" \
+  -H "Authorization: Bearer $REVIEWER_TOKEN" -H 'Content-Type: application/json' \
+  --data '{"message":"Czy kandydat zna Pythona?"}'
+curl -fsS --max-time 65 "$APP_URL/v1/access" -H "Authorization: Bearer $REVIEWER_TOKEN"
+curl -fsS --max-time 65 "$APP_URL/v1/health"
+curl -fsS --max-time 65 "$APP_URL/openapi.json"
+unset REVIEWER_TOKEN
+```
+
+The factory loads validated settings, validates the pre-existing ledger and loads the local profile during lifespan startup. One storage instance, worker and agent serve the lifespan. The fake provider is the default. Tests inject synthetic providers into the factory directly. Missing, invalid or inconsistent dependencies prevent startup. Shutdown stops new admissions, requests cancellation of outstanding endpoint work and gives database jobs a bounded drain window. Explicit offline initialization and token issuance remain owner operations. The [HTTP contract](API_DESIGN.md#m3-http-implementation) documents the routes, stream validation precedence, errors and recovery actions.
+
+### SQLite, deadlines and delivery
+
+The request context records one monotonic ingress deadline, bounded by the validated timeout of at most 60 seconds. It covers receiving the body, queueing, provider work, mandatory audit, serialization and the ASGI send attempt. SQLite connections are created and closed in their worker threads. Four normal jobs may be active with four additional jobs waiting. A full normal admission queue returns 503, and waiting past the ingress deadline returns 504. A separate single-worker lane protects mandatory billing-stop persistence under normal queue saturation. Its work comes only from already reserved attempts, with a ceiling of 100 jobs. Request IDs follow the copied async context into workers. Busy waits are capped by the remaining database-job budget and the configured maximum of one second per wait. Abandoned unfinished work retains its slot until the thread returns. Admission workers check the abandoned flag and remaining time before starting a transaction and before committing. A transaction already committing may still finish.
+
+Provider execution stays on the application event loop. Dispatch claims stay atomic. The agent rechecks the persistent billing state in a worker and immediately checks the process latch again on the event loop before provider entry. On a violation it latches the stop and cancels peers before scheduling persistent writes. This protects work whose earlier SQLite check completed before the stop. Error audit writes get a separate bounded cleanup budget of one second. Billing-stop writes get two seconds. An audit commit already in progress may finish after timeout. A committed validated answer records the audit outcome and can coexist with a 504 or client disconnect. A cancelled request whose reservation is still being committed may leave a consumed pending attempt. These transactions cannot dispatch a provider on their own, and no committed reservation is refunded.
+
+The ASGI boundary buffers one received message and the application's single start/body response. It handles disconnects and suppresses late success. If the deadline expires before starting a response, a short error-send window attempts a 504. If ASGI send has already started, the application cancels the send at the deadline and does not start a second response. Python cannot force interruption of a blocked SQLite syscall or of a server send that disregards cancellation. Application-side send completion does not confirm client receipt.
+
+### Logs and response security
+
+Use the documented `--no-access-log` flag. Startup also suppresses Uvicorn access and ordinary HTTPX, HTTPCore and Google SDK logs. The request boundary handles application exceptions before FastAPI or Uvicorn can log their raw tracebacks. Framework debug is disabled. Control and completion events contain IDs, counts, durations, safe outcome codes and the ASGI delivery state. They omit URLs, query strings, bearer data, request payloads and private exception details. Operational sink failures do not override a response or change mandatory SQLite audit gating.
+
+All application responses use `Cache-Control: no-store`, `nosniff` and a restrictive policy. The public shell runs no scripts. Only the documentation page permits a nonce-bearing initializer, version-pinned Swagger UI assets with SHA-384 integrity checks from jsDelivr, same-origin API calls and inline Swagger styles. It needs browser access to those public assets. OpenAPI and programmatic access remain usable without the assets. The validator URL is disabled and Swagger authorization is nonpersistent. No session cookies, permissive CORS or debug routes are installed. [Swagger UI 5.31.0 release](https://github.com/swagger-api/swagger-ui/releases/tag/v5.31.0).
+
+### Coverage and release gates
+
+| Trace | M3 HTTP component coverage |
+|---|---|
+| FR-02/10–12, AC-02/03/04/16/18 | Bearer-only authentication, controlled transport and question validation, public OpenAPI and local integration. External reviewer access remains pending deployment. |
+| FR-18, ACCESS-01/02, AC-12/13/14/23 | Credential expiry and quota recovery, independent access rate, rolling Retry-After, no retry header on permanent exhaustion, atomic concurrent final-slot admission and restart persistence. |
+| OBS-01–06, PERF-02/04, AC-15/17/22 | Correlated ingress/worker/audit and ASGI outcomes, bounded reads and waits, deadline and cancellation handling, required audit gating and no late success. M4 owns pre-submission UI audit controls. |
+| AC-19/21/25/28 | Removed route checks, logging and response secret checks, exact privacy refusal without a provider call or transcript, and provider output privacy validation. M4 owns browser rendering and visible recovery controls. |
+
+The milestone request says evidence should be empty for all valid answer statuses. The same request and the approved API design require trusted evidence for answered and partially answered results. M3 follows that explicit distinction and preserves the component contract.
+
+Production startup and paid calls remain disabled. Release still requires the actual private profile smoke test, account and model availability, complete defensible billable input and combined output bounds, real endpoint and SDK wire/schema compatibility, a matching approved ledger reservation, single-use paid restart authorization, dual persistence failure recovery, owner approval for paid execution, M4 browser privacy and audit controls, M5 grounding/security/functional evaluation and M6 infrastructure and external verification. The conditional 5,596 micro-USD figure remains illustrative.
+
+### M3 verification results
+
+The isolated public `main` baseline at `bd80ee28e3fe383c6a4d523618995e3f654b0367` reproduced 375 passing tests. Its tracked tree matched the local M2B branch before edits. The complete M3 suite passed **453 tests**, with zero failures and zero skips, including all 22 offline SDK transport cases. The suite retained the existing Starlette/AnyIO deprecation warning. The first HTTP-focused run expected two spaces in the bearer separator to be rejected by the parser. The regression now uses embedded whitespace in the credential itself and verifies controlled rejection.
+
+Verification used Python 3.13.18, SQLite 3.54.1 and the pinned dependency environment. `python -m pip check` reported no broken requirements. The source distribution and wheel built offline. The initial isolated wheel install selected the host Python 3.10 and was rejected by the project's Python constraint. Installing with the supported Python 3.13 interpreter succeeded. An installed-wheel smoke test initialized a disposable ledger, issued a fixture token offline, launched Uvicorn on loopback and verified health, chat, access, OpenAPI and the docs route. It also checked request correlation, the consumed chat allowance and the absence of synthetic credentials, URLs and questions in the server logs. The full suite used no real profile or provider.
