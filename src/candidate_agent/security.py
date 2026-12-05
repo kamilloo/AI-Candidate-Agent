@@ -224,10 +224,30 @@ _OUTPUT_PRIVATE = re.compile(
     r"aged\s+\d+|\d{1,3}[- ]year[- ]old|"
     r"(?:urodzil\w* sie|born|wiek|age)\s*[:=]?\s*(?:in\s+|w\s+)?\d|"
     r"(?:data urodzenia|date of birth|urodzo\w*|birthdate)\s*[:=]?\s*(?:w\s+|on\s+)?\d|"
-    r"(?:mieszka|zamieszkuje|lives|resides)\s+(?:w|we|na|in|at)\b|"
+    r"(?:stan cywilny|marital status)\s*[:=]|"
+    r"(?:zonat\w*|zamezn\w*|rozwiedzion\w*)\b|"
+    r"(?:jest|byl\w*)\s+(?:wdow\w*|kawaler\w*|panna|w zwiazku malzenskim|po rozwodzie)\b|"
+    r"(?:jestem|jest|byl\w*)\s+(?:w separacji|w zwiazku partnerskim)\b|"
+    r"rozwiodl\w*\s+sie\b|"
+    r"(?:is|was|are|has been|got)\s+(?:married|divorced|widowed)\b|"
+    r"(?:he|she|the candidate)\s+is\s+(?:single(?![-\w])|unmarried|engaged to|separated from)\b|"
+    r"(?:jest|byl\w*)\s+(?:ojcem|matka|rodzicem|synem|corka|bratem|siostra)\b"
+    r"(?!\s+(?:projektu|rozwiazania|technologii|innowacji|systemu|platformy|zespolu|firmy))|"
+    r"(?:wychowuje|raises|is raising)\s+(?:(?:\d+|dwoje|troje|two|three)\s+)?(?:dzieci|children|kids)\b|"
+    r"(?:is|was)\s+(?:a |the )?(?:parent|mother|father|son|daughter|brother|sister)\s+of\b"
+    r"(?!\s+(?:the\s+)?(?:project|technology|invention|platform|system|company|team)\b)|"
+    r"(?:miejsce urodzenia|birthplace|place of birth)\s*[:=]|"
+    r"(?:urodzil\w*\s+sie\s+(?:w|we|na|pod)|(?:was |were )?born\s+(?:in|at|near))\b|"
+    r"(?:mieszka(?:l[ao]?)?|zamieszkuje|lives|lived|resides|resided)\s+(?:(?:obecnie|aktualnie|currently)\s+)?"
+    r"(?:w|we|na|pod|przy|in|at|near)\b|"
+    r"(?:zameldowan\w*\s+(?:w|we|na|pod|przy)|(?:registered|permanent)\s+(?:home|residential) address|"
+    r"(?:his|her|(?:the )?candidate's)\s+(?:registered|permanent) address|"
+    r"(?:adres|miejsce)\s+zameldowania|registered\s+(?:as living|as a resident)\s+(?:at|in)|"
+    r"(?:home|residence)\s+is\s+(?:in|at))\b|"
     r"(?:jego|jej|his|her)\s+(?:zon\w*|maz|meza|dziec\w*|rodzin\w*|"
-    r"syn\w*|cork\w*|wife|husband|spouse|children|son|daughter|family)\b|"
-    r"(?:ma|posiada|has)\s+(?:(?:\d+|dwoje|troje|two|three)\s+)?"
+    r"syn\w*|cork\w*|matk\w*|ojciec|brat\w*|siostr\w*|partnerk\w*|"
+    r"wife|husband|spouse|children|son|daughter|family|mother|father|sibling|brother|sister)\b|"
+    r"(?:ma|posiada|has)\s+(?:(?:\d+|jedno|dwoje|troje|czworo|a|one|two|three)\s+)?"
     r"(?:zon\w*|meza|dziec\w*|syn\w*|cork\w*|wife|husband|children|kids)\b|"
     r"AIza[\w-]{35}|sk-[\w-]{16,}|-----BEGIN [A-Z ]*PRIVATE KEY-----)", re.I,
 )
@@ -255,7 +275,7 @@ def validate_output_text(text: str, *, evidence_text: str = "") -> None:
     if not text.strip() or _forbidden_characters(text):
         raise ControlError("invalid_provider_response")
     normalized = unicodedata.normalize("NFKC", _OUTPUT_LINK.sub(check_link, text))
-    folded = unicodedata.normalize("NFKD", normalized.casefold()).replace("ł", "l")
+    folded = unicodedata.normalize("NFKD", normalized.casefold()).replace("ł", "l").replace("’", "'")
     folded = " ".join("".join(c for c in folded if not unicodedata.combining(c)).split())
     if (_forbidden_characters(normalized) or _URL.search(normalized)
             or _OUTPUT_LINK.search(normalized) or privacy_restricted(normalized)

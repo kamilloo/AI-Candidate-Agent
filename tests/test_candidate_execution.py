@@ -2,15 +2,16 @@
 import asyncio
 import json
 import os
+import sqlite3
 import subprocess
 import sys
-from contextlib import contextmanager
+from contextlib import closing, contextmanager
 from time import monotonic
 from uuid import uuid4
 
 import pytest
 
-from candidate_agent import agent
+from candidate_agent import agent, storage as storage_module
 from candidate_agent.agent import CandidateAgent, ProviderOutput, UNKNOWN, OUT_OF_SCOPE
 from candidate_agent.config import Settings
 from candidate_agent.models import KnowledgeProfile, PrivacyRefusal
@@ -513,3 +514,200 @@ def test_one_second_configuration_can_dispatch(tmp_path, profile, fake_provider)
     service = CandidateAgent(reopened, profile, fake_provider)
     assert ask(service, reopened.create_token().token)[0].answer == UNKNOWN
     assert fake_provider.calls == 1
+
+
+@pytest.mark.parametrize("disclosure", [
+    "Kandydat jest żonaty.",
+    "Kandydatka jest zamężna.",
+    "Jest w związku małżeńskim.",
+    "Żonaty od kilku lat.",
+    "The candidate is married.",
+    "She is single.",
+    "Jest ojcem dwójki dzieci.",
+    "Wychowuje dwoje dzieci.",
+    "Ma jedno dziecko.",
+    "Jego siostra pracuje w szkole.",
+    "She is the mother of two children.",
+    "Urodziła się w Fikcyjnym Mieście.",
+    "The candidate was born in Fictional Town.",
+    "Miejsce urodzenia: Fikcyjne Miasto.",
+    "Kandydat jest zameldowany pod podanym adresem.",
+    "Adres zameldowania: Fikcyjne Miasto.",
+    "Her registered address is in Fictional Town.",
+    "The candidate’s registered address is in Fictional Town.",
+    "Registered residential address: Fictional Town.",
+    "Kandydat mieszka obecnie w Fikcyjnym Mieście.",
+    "Zamieszkuje pod podanym adresem.",
+    "The candidate currently lives near Fictional Town.",
+    "He resides at the address above.",
+])
+def test_declarative_private_output_is_rejected_without_recording_the_answer(
+    tmp_path, profile, fake_provider, disclosure, capsys,
+):
+    storage, _ = make_ledger(tmp_path)
+    fake_provider.response = {"status": "answered", "claims": [claim(disclosure)]}
+    with pytest.raises(ControlError, match="^invalid_provider_response$") as caught:
+        ask(CandidateAgent(storage, profile, fake_provider), storage.create_token().token)
+    assert disclosure not in str(caught.value)
+    assert disclosure not in capsys.readouterr().out
+    assert sql(storage, "SELECT outcome FROM attempts") == [("invalid_output",)]
+    assert sql(storage, "SELECT answer FROM question_audit") == [(None,)]
+    assert usage(storage) == (1, 50_000)
+
+
+def test_disclosure_split_across_claims_is_rejected(tmp_path, profile, fake_provider):
+    storage, _ = make_ledger(tmp_path)
+    fragments = ("The candidate is", "married.")
+    for fragment in fragments:
+        validate_output_text(fragment)
+    fake_provider.response = {"status": "answered", "claims": [claim(part) for part in fragments]}
+    with pytest.raises(ControlError, match="^invalid_provider_response$"):
+        ask(CandidateAgent(storage, profile, fake_provider), storage.create_token().token)
+    assert sql(storage, "SELECT status, answer FROM question_audit") == [("error", None)]
+    assert usage(storage) == (1, 50_000)
+
+
+@pytest.mark.parametrize("statement", [
+    "Pracowała dla firmy w Fikcyjnym Mieście.",
+    "Wykształcenie zdobył w Fikcyjnym Mieście.",
+    "The candidate studied in Fictional Town and works in Another Town.",
+    "She has seven years of professional experience.",
+    "Ma 7 lat doświadczenia zawodowego.",
+    "Jest ojcem projektu modernizacji.",
+    "The application is single-threaded.",
+    "The company’s registered address is in Fictional Town.",
+])
+def test_declarative_guard_retains_professional_statements(statement):
+    validate_output_text(statement, evidence_text=statement)
+
+
+@pytest.mark.parametrize(("total", "expected_outcome", "expected_error"), [
+    (10000, "bound_violation", "service_unavailable"),
+    (120, "invalid_output", "invalid_provider_response"),
+])
+def test_contradictory_usage_quarantines_ledger_and_keeps_billing_evidence(
+    tmp_path, profile, total, expected_outcome, expected_error, capsys,
+):
+    storage, now = make_ledger(tmp_path, cost=5596)
+    settings = storage.settings.model_copy(update={
+        "max_billable_input_tokens": 16384, "max_billable_output_tokens": 1000,
+    })
+    storage = Storage(settings, clock=lambda: now[0])
+    calls = 0
+
+    class Provider:
+        async def generate(self, prompt):
+            nonlocal calls
+            calls += 1
+            return ProviderOutput(UNKNOWN_JSON, {
+                "promptTokenCount": 100, "candidatesTokenCount": 1,
+                "thoughtsTokenCount": 0, "totalTokenCount": total,
+            })
+
+    token = storage.create_token().token
+    service = CandidateAgent(storage, profile, Provider())
+    with pytest.raises(ControlError, match=f"^{expected_error}$"):
+        ask(service, token)
+    assert sql(storage, "SELECT stopped FROM budget") == [(1,)]
+    assert storage.path.with_suffix(".db.billing-stop").is_file()
+    assert sql(storage, "SELECT outcome,input_tokens,output_tokens,known_estimate_microusd FROM attempts") == [
+        (expected_outcome, 100, None, None),
+    ]
+    assert sql(storage, "SELECT answer FROM question_audit") == [(None,)]
+    restarted = Storage(settings, clock=lambda: now[0])
+    with pytest.raises(ControlError, match="^service_unavailable$"):
+        ask(CandidateAgent(restarted, profile, Provider()), token)
+    assert calls == 1
+    assert usage(storage) == (1, 5596)
+    logs = capsys.readouterr().out
+    assert "provider_usage_anomaly" in logs
+    assert "reported_output_tokens=1" in logs or '"reported_output_tokens": 1' in logs
+    assert f"reported_total_tokens={total}" in logs or f'"reported_total_tokens": {total}' in logs
+    assert f"potential_output_tokens={total - 100}" in logs or f'"potential_output_tokens": {total - 100}' in logs
+
+
+def test_bad_count_does_not_hide_independent_usage_bound_violation(tmp_path):
+    storage, _ = make_ledger(tmp_path)
+    storage.settings = storage.settings.model_copy(update={"max_billable_output_tokens": 1000})
+    observed = agent._observe_usage({
+        "candidatesTokenCount": "invalid", "promptTokenCount": 100, "totalTokenCount": 10000,
+    }, storage, 50_000)
+    assert observed.invalid and observed.bound_violation
+    assert not observed.conflicting
+    assert (observed.input_tokens, observed.output_tokens, observed.known_estimate_microusd) == (
+        100, None, None,
+    )
+
+
+def test_admission_lock_past_deadline_returns_timeout_without_committing(tmp_path, profile, fake_provider):
+    storage, now = make_ledger(tmp_path)
+    reopened = Storage(storage.settings, clock=lambda: now[0], busy_timeout_ms=150)
+    token = reopened.create_token().token
+    with closing(sqlite3.connect(reopened.path, isolation_level=None)) as locker:
+        locker.execute("BEGIN IMMEDIATE")
+        deadline = monotonic() + 0.05
+        with pytest.raises(ControlError, match="^request_timeout$"):
+            ask(CandidateAgent(reopened, profile, fake_provider), token, deadline=deadline)
+        assert deadline <= monotonic() < deadline + 2
+    assert fake_provider.calls == 0
+    assert usage(storage) == (0, 0)
+    assert sql(storage, "SELECT count(*) FROM question_audit") == [(0,)]
+
+
+def test_audit_lock_past_deadline_preserves_pending_reservation(tmp_path, profile, monkeypatch):
+    storage, now = make_ledger(tmp_path)
+    storage = Storage(storage.settings, clock=lambda: now[0], busy_timeout_ms=350)
+    token = storage.create_token().token
+    monkeypatch.setattr(agent, "FINALIZATION_SECONDS", 0)
+    calls = 0
+    with closing(sqlite3.connect(storage.path, isolation_level=None)) as locker:
+
+        class Provider:
+            async def generate(self, prompt):
+                nonlocal calls
+                calls += 1
+                locker.execute("BEGIN IMMEDIATE")
+                return ProviderOutput(UNKNOWN_JSON)
+
+        deadline = monotonic() + 0.20
+        with pytest.raises(ControlError, match="^request_timeout$"):
+            ask(CandidateAgent(storage, profile, Provider()), token, deadline=deadline)
+        assert deadline <= monotonic() < deadline + 2
+    assert calls == 1
+    assert usage(storage) == (1, 50_000)
+    assert sql(storage, "SELECT outcome FROM attempts") == [("pending",)]
+    assert sql(storage, "SELECT status, answer FROM question_audit") == [("pending", None)]
+
+
+@pytest.mark.parametrize(("delay", "attempt_outcome", "audit"), [
+    ("before_write", "timeout", ("error", None, "request_timeout")),
+    ("during_commit", "success", ("unknown", UNKNOWN, None)),
+])
+def test_finalization_crossing_deadline_withholds_provider_success(
+    tmp_path, profile, fake_provider, delay, attempt_outcome, audit, monkeypatch, capsys,
+):
+    storage, _ = make_ledger(tmp_path)
+    token = storage.create_token().token
+    clock = [100.0]
+    deadline = 110.0
+    monkeypatch.setattr(agent, "monotonic", lambda: clock[0])
+    monkeypatch.setattr(storage_module, "monotonic", lambda: clock[0])
+    transaction = storage._transaction
+
+    @contextmanager
+    def delayed_transaction(operation, **kwargs):
+        with transaction(operation, **kwargs) as db:
+            if operation == "finalization" and delay == "before_write":
+                clock[0] = deadline
+            yield db
+            if operation == "finalization" and delay == "during_commit":
+                clock[0] = deadline
+
+    monkeypatch.setattr(storage, "_transaction", delayed_transaction)
+    with pytest.raises(ControlError, match="^request_timeout$"):
+        ask(CandidateAgent(storage, profile, fake_provider), token, deadline=deadline)
+    assert fake_provider.calls == 1
+    assert usage(storage) == (1, 50_000)
+    assert sql(storage, "SELECT outcome FROM attempts") == [(attempt_outcome,)]
+    assert sql(storage, "SELECT status,answer,error_code FROM question_audit") == [audit]
+    assert "answer_withheld" in capsys.readouterr().out

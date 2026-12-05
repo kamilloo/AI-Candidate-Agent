@@ -94,7 +94,23 @@ def test_sdk_sends_one_nonstreaming_developer_api_http_request(
     assert config == {
         "candidateCount": 1, "maxOutputTokens": 1000, "responseMimeType": "application/json",
         "responseJsonSchema": agent._RESPONSE_SCHEMA,
+        # Observed SDK 3.7.0 bytes. The REST reference uses camelCase for
+        # these two nested fields, and live compatibility remains a gate.
         "thinkingConfig": {"thinking_level": "MINIMAL", "include_thoughts": False},
+    }
+    schema = config["responseJsonSchema"]
+    assert schema["required"] == ["status", "claims"] and not schema["additionalProperties"]
+    assert schema["properties"]["status"]["enum"] == [
+        "answered", "partially_answered", "unknown", "out_of_scope",
+    ]
+    assert schema["properties"]["claims"]["maxItems"] == 3
+    assert schema["properties"]["claims"]["items"] == {"$ref": "#/$defs/ModelClaim"}
+    claim_schema = schema["$defs"]["ModelClaim"]
+    assert not claim_schema["additionalProperties"]
+    assert claim_schema["required"] == ["text", "evidence_id", "quote"]
+    assert {key: (value["minLength"], value["maxLength"])
+            for key, value in claim_schema["properties"].items()} == {
+        "text": (1, 240), "evidence_id": (1, 32), "quote": (1, 200),
     }
     assert sql(storage, "SELECT known_estimate_microusd FROM attempts") == [(17 if error is None else None,)]
     logs = capsys.readouterr().out + caplog.text

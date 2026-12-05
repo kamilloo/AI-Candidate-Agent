@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from importlib.resources import files
 from pathlib import Path
 from threading import Lock
-from time import monotonic_ns, time_ns
+from time import monotonic, monotonic_ns, time_ns
 from typing import Literal
 from uuid import UUID, uuid4
 
@@ -423,7 +423,8 @@ class Storage:
         self, reservation: Reservation, *, outcome: str, answer: ValidatedAnswer | None = None,
         elapsed_ms: int | None = None, input_tokens: int | None = None,
         output_tokens: int | None = None, known_estimate_microusd: int | None = None,
-        model: str | None = None,
+        model: str | None = None, success_deadline: float | None = None,
+        usage_conflict: bool = False,
     ) -> bool:
         """Finalize with trusted M2B output only after evidence and privacy validation.
 
@@ -431,9 +432,10 @@ class Storage:
         for committed finalization before returning success. Repeated finalization
         returns False, and every outcome preserves the original reservation.
         """
-        if outcome == "bound_violation":
+        if outcome == "bound_violation" or usage_conflict:
             # Commit the stop independently so an audit write failure cannot roll it back.
-            self.stop_for_bound_violation(reservation)
+            reason = "bound_violation" if outcome == "bound_violation" else "usage_conflict"
+            self.stop_for_bound_violation(reservation, reason=reason)
         if outcome == "success":
             if answer is None or answer.status not in ANSWER_STATUSES:
                 raise ValueError("Validated answer required")
@@ -455,6 +457,12 @@ class Storage:
                 raise sqlite3.DatabaseError
             if row["outcome"] != "pending":
                 return False
+            # The writer lock may have consumed the remaining time. Record an
+            # expired attempt without an answer if the deadline has already passed.
+            if outcome == "success" and success_deadline is not None and monotonic() >= success_deadline:
+                outcome = "timeout"
+                safe_answer, evidence, redacted = None, None, False
+                status, error_code = "error", ATTEMPT_ERRORS[outcome]
             changed = db.execute(
                 "UPDATE question_audit SET answer=?, status=?, evidence_ids_json=?, error_code=?, "
                 "redacted=max(redacted, ?), completed_at_ms=? "
@@ -479,7 +487,10 @@ class Storage:
                            elapsed_ms=elapsed_ms, model=model)
         return True
 
-    def stop_for_bound_violation(self, reservation: Reservation | None = None) -> None:
+    def stop_for_bound_violation(
+        self, reservation: Reservation | None = None, *,
+        reason: Literal["bound_violation", "usage_conflict"] = "bound_violation",
+    ) -> None:
         started = monotonic_ns()
         request_id = reservation.request_id if reservation else None
         with _billing_stop_lock:
@@ -500,7 +511,7 @@ class Storage:
                 emit_control_event("billing_stop", started_ns=started,
                                    outcome="durable_stop_failed", request_id=request_id)
             raise
-        emit_control_event("billing_stop", started_ns=started, outcome="bound_violation",
+        emit_control_event("billing_stop", started_ns=started, outcome=reason,
                            request_id=request_id,
                            credential_id=reservation.credential_id if reservation else None,
                            attempt_id=reservation.id if reservation else None)

@@ -9,7 +9,7 @@ from copy import deepcopy
 from dataclasses import dataclass, field, replace
 from hashlib import sha256
 from pathlib import Path
-from time import monotonic
+from time import monotonic, monotonic_ns
 from typing import Any, Protocol
 
 import httpx
@@ -19,6 +19,7 @@ from pydantic import ValidationError
 from yaml.events import AliasEvent
 
 from .models import KnowledgeProfile, ModelAnswer, PrivacyRefusal, PublicEvidence
+from .observability import emit_control_event
 from .security import ControlError, unique_json_object, validate_output_text
 from .storage import ATTEMPT_ERRORS, PreparedChat, Reservation, Storage, ValidatedAnswer
 
@@ -339,6 +340,14 @@ class ObservedUsage:
     known_estimate_microusd: int | None = None
     invalid: bool = False
     bound_violation: bool = False
+    conflicting: bool = False
+    reported_total_tokens: int | None = None
+    reported_output_tokens: int | None = None
+    potential_output_tokens: int | None = None
+
+
+def _bounded_usage_count(value: int | None) -> int | None:
+    return value if value is not None and 0 <= value <= 2**31 - 1 else None
 
 
 def _observe_usage(raw: object, storage: Storage, reserved: int) -> ObservedUsage:
@@ -358,32 +367,41 @@ def _observe_usage(raw: object, storage: Storage, reserved: int) -> ObservedUsag
     total = counts.get("totalTokenCount")
     tool_count = counts.get("toolUsePromptTokenCount", 0)
     cached_count = counts.get("cachedContentTokenCount", 0)
+    minimum_input = max(input_count or 0, cached_count)
     minimum_output = (visible or 0) + thoughts
-    output = minimum_output if visible is not None and "thoughtsTokenCount" in counts else None
+    reported_output = minimum_output if visible is not None and "thoughtsTokenCount" in counts else None
+    output = reported_output
+    conflicting = (input_count is not None and cached_count > input_count
+                   or total is not None and total < minimum_input + minimum_output + tool_count)
+    inferred_output = None
     if total is not None and input_count is not None:
-        inferred = total - input_count - tool_count
-        if inferred < minimum_output or (output is not None and inferred != output):
-            invalid = True
-        elif not invalid:
-            output = inferred
-    if cached_count and (input_count is None or cached_count > input_count):
-        invalid = True
+        inferred_output = total - input_count - tool_count
+        conflicting |= output is not None and inferred_output != output
+        if not conflicting:
+            output = inferred_output
+    # Compare both reported components and the output implied by the total.
+    # A contradiction invalidates the estimate, but either figure can trip the stop.
+    potential_output = max(minimum_output, inferred_output or 0)
 
     settings = storage.settings
     input_limit = settings.max_billable_input_tokens
     output_limit = settings.max_billable_output_tokens
     violation = (
         bool(tool_count)
-        or (input_limit is not None and input_count is not None and input_count > input_limit)
-        or (output_limit is not None and max(output or 0, minimum_output) > output_limit)
+        or (input_limit is not None and minimum_input > input_limit)
+        or (output_limit is not None and potential_output > output_limit)
         or (input_limit is not None and output_limit is not None and total is not None
             and total > input_limit + output_limit)
-        or estimate_microusd(input_count or 0, max(output or 0, minimum_output)) > reserved
+        or estimate_microusd(minimum_input, potential_output) > reserved
     )
-    if invalid:
-        return ObservedUsage(invalid=True, bound_violation=violation)
-    # Standard-rate estimate when the complete text usage is available. Implicit
-    # caching discounts are intentionally excluded from this upper estimate.
+    if invalid or conflicting:
+        return ObservedUsage(
+            input_tokens=_bounded_usage_count(input_count), invalid=True, bound_violation=violation,
+            conflicting=conflicting, reported_total_tokens=_bounded_usage_count(total),
+            reported_output_tokens=_bounded_usage_count(reported_output),
+            potential_output_tokens=_bounded_usage_count(potential_output),
+        )
+    # Estimate only mutually consistent, complete text usage at Standard rates.
     estimate = (estimate_microusd(input_count, output)
                 if input_count is not None and output is not None and not tool_count else None)
     return ObservedUsage(input_count, output, estimate, bound_violation=violation)
@@ -417,10 +435,17 @@ class CandidateAgent:
         started = monotonic()
         limit = started + self.storage.settings.timeout_seconds
         deadline = limit if deadline is None else min(limit, deadline)
-        prepared = self.storage.prepare_chat(token, request_id, body)
-        if isinstance(prepared, PrivacyRefusal):
-            return prepared
-        return await self._execute(prepared, started=started, deadline=deadline)
+        try:
+            prepared = self.storage.prepare_chat(token, request_id, body)
+            if isinstance(prepared, PrivacyRefusal):
+                if monotonic() >= deadline:
+                    raise ControlError("request_timeout")
+                return prepared
+            return await self._execute(prepared, started=started, deadline=deadline)
+        except ControlError as exc:
+            if exc.code == "service_unavailable" and monotonic() >= deadline:
+                raise ControlError("request_timeout") from None
+            raise
 
     async def _execute(
         self, prepared: PreparedChat, *, started: float, deadline: float,
@@ -453,6 +478,8 @@ class CandidateAgent:
                 payload = response
             if usage.bound_violation:
                 outcome = "bound_violation"
+            elif usage.conflicting:
+                outcome = "invalid_output"
             elif monotonic() >= provider_deadline:
                 outcome = "timeout"
             elif usage.invalid:
@@ -480,11 +507,21 @@ class CandidateAgent:
                 elapsed_ms=elapsed_ms(), input_tokens=usage.input_tokens,
                 output_tokens=usage.output_tokens, known_estimate_microusd=usage.known_estimate_microusd,
                 model=GEMINI_MODEL if isinstance(self.provider, GeminiProvider) else None,
+                success_deadline=deadline, usage_conflict=usage.conflicting,
             )
         finally:
-            if outcome == "bound_violation":
+            if usage.bound_violation or usage.conflicting:
                 for invocation in self._in_flight:
                     invocation.cancel()
+            if usage.conflicting or (usage.invalid and usage.bound_violation):
+                emit_control_event(
+                    "provider_usage_anomaly", started_ns=monotonic_ns(), elapsed_ms=elapsed_ms(),
+                    request_id=reservation.request_id, credential_id=reservation.credential_id,
+                    attempt_id=reservation.id, outcome=outcome, input_tokens=usage.input_tokens,
+                    reported_total_tokens=usage.reported_total_tokens,
+                    reported_output_tokens=usage.reported_output_tokens,
+                    potential_output_tokens=usage.potential_output_tokens,
+                )
         if not finalized:
             raise ControlError("service_unavailable")
         if cancellation is not None:
@@ -492,6 +529,11 @@ class CandidateAgent:
         if outcome != "success":
             raise ControlError(ATTEMPT_ERRORS[outcome])
         if monotonic() >= deadline:
+            emit_control_event(
+                "answer_withheld", started_ns=monotonic_ns(), elapsed_ms=elapsed_ms(),
+                request_id=reservation.request_id, credential_id=reservation.credential_id,
+                attempt_id=reservation.id, outcome="request_timeout",
+            )
             raise ControlError("request_timeout")
         assert result is not None
         return result
