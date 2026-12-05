@@ -432,8 +432,8 @@ class CandidateAgent:
         remaining = prompt.deadline - monotonic()
         if remaining <= 0:
             raise TimeoutError
-        # The stop check and coroutine entry occur without suspension on the
-        # application event loop. The check is inside the scheduled task.
+        # The in-process latch check and provider entry do not suspend.
+        # Administrative state is authorized against the preceding SQLite snapshot.
         async with asyncio.timeout(remaining):
             return await self.provider.generate(prompt)
 
@@ -538,15 +538,21 @@ class CandidateAgent:
         try:
             if self.database_worker is None:
                 finalized = self.storage.finalize(reservation, **options)
+            elif stop:
+                persistence = self.database_worker.submit_billing_stop(
+                    reservation, self.storage.finalize, **options,
+                )
+                try:
+                    async with asyncio.timeout(max(0, deadline - monotonic())):
+                        finalized = await asyncio.shield(persistence)
+                except TimeoutError:
+                    raise ControlError("request_timeout") from None
             else:
-                # A detached failure/stop may finish under its own short
-                # cleanup budget. No successful response uses that budget.
+                # Failure audit can finish under a short cleanup budget.
                 audit_deadline = deadline if outcome == "success" else monotonic() + 1
-                if stop:
-                    audit_deadline = monotonic() + 2
                 finalized = await self.database_worker.run(
                     audit_deadline, self.storage.finalize, reservation, **options,
-                    critical=stop, finish_if_abandoned=True,
+                    finish_if_abandoned=True,
                 )
         finally:
             if usage.conflicting or (usage.invalid and usage.bound_violation):

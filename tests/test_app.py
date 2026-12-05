@@ -1,25 +1,28 @@
 """HTTP contracts against disposable SQLite ledgers and offline providers."""
 import asyncio
 import json
+import os
 import sqlite3
+import subprocess
+import sys
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from threading import Event
 from time import monotonic
-from uuid import UUID
+from uuid import UUID, uuid4
 
 import httpx
 import pytest
 import yaml
 from fastapi.testclient import TestClient
 
-from candidate_agent import app as api
+from candidate_agent import app as api, storage as storage_module
 from candidate_agent.agent import FakeProvider, OUT_OF_SCOPE, ProviderOutput, UNKNOWN
 from candidate_agent.config import ConfigurationError, Settings
 from candidate_agent.models import ChatQuestion, PrivacyRefusal
 from candidate_agent.observability import current_request_id
 from candidate_agent.security import ControlError
-from candidate_agent.storage import Storage, utc_now_ms
+from candidate_agent.storage import DatabaseWorker, Reservation, Storage, utc_now_ms
 from test_storage import sql, usage
 
 QUESTION = {"message": "Czy kandydat zna Pythona?"}
@@ -407,6 +410,8 @@ def test_routes_openapi_csp_and_controlled_method_errors(settings):
         assert "access-control-allow-origin" not in shell.headers
         docs = client.get("/docs")
         assert docs.status_code == 200 and '"persistAuthorization": false' in docs.text
+        assert '"validatorUrl": null' in docs.text
+        assert "connect-src 'self'" in docs.headers["Content-Security-Policy"]
         assert "script-src 'nonce-" in docs.headers["Content-Security-Policy"]
         nonce = docs.headers["Content-Security-Policy"].split("'nonce-", 1)[1].split("'", 1)[0]
         assert f'<script nonce="{nonce}">' in docs.text
@@ -600,17 +605,17 @@ def test_worker_capacity_remains_occupied_after_http_timeout(settings, fake_prov
                 try:
                     pending = [asyncio.create_task(client.post("/v1/chat", headers=auth, json=QUESTION))
                                for _ in range(8)]
-                    await eventually(lambda: app.state.worker._counts[0] == 8 and len(started) == 4)
+                    await eventually(lambda: app.state.worker._normal_jobs == 8 and len(started) == 4)
                     error(await client.post("/v1/chat", headers=auth, json=QUESTION), 503, "service_unavailable")
                     for response in await asyncio.gather(*pending):
                         error(response, 504, "request_timeout")
-                    assert app.state.worker._counts[0] == 4
+                    assert app.state.worker._normal_jobs == 4
                     assert len(started) == 4
                 finally:
                     release.set()
                     if pending:
                         await asyncio.gather(*pending, return_exceptions=True)
-                await eventually(lambda: app.state.worker._counts[0] == 0)
+                await eventually(lambda: app.state.worker._normal_jobs == 0)
         assert len(started) == 4
 
     asyncio.run(verify())
@@ -648,7 +653,7 @@ def test_late_audit_commit_does_not_send_http_success(settings, fake_provider, m
                 assert sql(storage, "SELECT outcome FROM attempts") == [("pending",)]
             finally:
                 release.set()
-            await eventually(lambda: app.state.worker._counts[0] == 0)
+            await eventually(lambda: app.state.worker._normal_jobs == 0)
         assert sql(storage, "SELECT outcome FROM attempts") == [("success",)]
         assert sql(storage, "SELECT answer FROM question_audit") == [(UNKNOWN,)]
 
@@ -687,11 +692,11 @@ def test_disconnect_during_worker_wait_never_dispatches(settings, fake_provider,
 
             try:
                 assert await raw_request(app, auth, receive) == []
-                assert app.state.worker._counts[0] == 1
+                assert app.state.worker._normal_jobs == 1
                 await eventually(lambda: not app.state.operations)
             finally:
                 release.set()
-            await eventually(lambda: app.state.worker._counts[0] == 0)
+            await eventually(lambda: app.state.worker._normal_jobs == 0)
         assert events[0]["delivery"] == "not_attempted" and events[0]["outcome"] == "interrupted"
 
     asyncio.run(verify())
@@ -982,3 +987,258 @@ def test_deadline_crossed_during_asgi_response_start_withholds_body(settings, fa
     asyncio.run(verify())
     assert events[0]["outcome"] == "timeout" and events[0]["delivery"] == "attempted"
     assert sql(storage, "SELECT outcome FROM attempts") == [("success",)]
+
+
+@pytest.mark.parametrize("waiter", ["deadline", "disconnect"])
+def test_queued_violation_persists_after_http_waiter_is_gone(settings, waiter):
+    settings = settings.model_copy(update={"timeout_seconds": 1})
+    storage, _, auth = ledger(settings)
+    started, release = Event(), Event()
+    calls = 0
+
+    class Provider:
+        async def generate(self, prompt):
+            nonlocal calls
+            calls += 1
+            return ProviderOutput('{"status":"unknown","claims":[]}', {"promptTokenCount": 300_000})
+
+    def occupy_lane(_reservation):
+        started.set()
+        return release.wait(5)
+
+    async def verify():
+        app = api.create_app(settings=settings, provider=Provider())
+        async with app.router.lifespan_context(app):
+            worker = app.state.worker
+            blocker = worker.submit_billing_stop(
+                Reservation(*(str(uuid4()) for _ in range(3)), 50_000), occupy_lane,
+            )
+            try:
+                await eventually(started.is_set)
+                if waiter == "deadline":
+                    response = from_frames(await raw_request(
+                        app, auth, receive_chunks(json.dumps(QUESTION).encode()),
+                    ))
+                    error(response, 504, "request_timeout")
+                    # Keep the queue occupied past the former two-second job budget.
+                    await asyncio.sleep(1.15)
+                else:
+                    first = True
+
+                    async def receive():
+                        nonlocal first
+                        if first:
+                            first = False
+                            return {"type": "http.request", "body": json.dumps(QUESTION).encode()}
+                        await eventually(lambda: len(worker._billing_stops) == 2)
+                        return {"type": "http.disconnect"}
+
+                    assert await raw_request(app, auth, receive) == []
+                await eventually(lambda: not app.state.operations)
+                assert len(worker._billing_stops) == 2
+                assert sql(storage, "SELECT stopped FROM budget") == [(0,)]
+                assert sql(storage, "SELECT outcome FROM attempts") == [("pending",)]
+                # The latch still blocks new work even though neither write has begun.
+                blocked = from_frames(await raw_request(app, auth, receive_chunks(json.dumps(QUESTION).encode())))
+                error(blocked, 503, "service_unavailable")
+            finally:
+                release.set()
+            assert await blocker
+            await eventually(lambda: not worker._billing_stops)
+        assert sql(storage, "SELECT stopped FROM budget") == [(1,)]
+        assert storage.path.with_suffix(".db.billing-stop").is_file()
+        assert sql(storage, "SELECT outcome FROM attempts") == [("bound_violation",)]
+        assert sql(storage, "SELECT answer FROM question_audit") == [(None,)]
+
+    asyncio.run(verify())
+    assert calls == 1 and usage(storage) == (1, 50_000)
+
+
+def test_critical_queue_refusal_and_unstarted_job_are_reported(monkeypatch, capsys):
+    monkeypatch.setattr(storage_module, "MAX_BILLING_STOP_JOBS", 2)
+    started, release = Event(), Event()
+
+    def occupy_lane(_reservation):
+        started.set()
+        return release.wait(5)
+
+    def reservation():
+        return Reservation(*(str(uuid4()) for _ in range(3)), 50_000)
+
+    async def verify():
+        worker = DatabaseWorker()
+        first = worker.submit_billing_stop(reservation(), occupy_lane)
+        try:
+            await eventually(started.is_set)
+            queued = reservation()
+            expired = worker.submit_billing_stop(queued, lambda _: pytest.fail("Queued job executed"))
+            excess = reservation()
+            with pytest.raises(ControlError, match="^service_unavailable$"):
+                worker.submit_billing_stop(excess, lambda _: True)
+            expired.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await expired
+        finally:
+            release.set()
+        assert await first
+        await worker.close()
+        return queued.id, excess.id
+
+    queued_id, excess_id = asyncio.run(verify())
+    logs = capsys.readouterr().out.splitlines()
+    assert any("billing_stop_work" in line and "not_executed" in line and queued_id in line for line in logs)
+    assert any("billing_stop_work" in line and "not_accepted" in line and excess_id in line for line in logs)
+
+
+@pytest.mark.parametrize("action", ["closure", "revocation"])
+@pytest.mark.parametrize("commit", ["before_snapshot", "after_snapshot"])
+def test_owner_process_change_and_reserved_dispatch_boundary(settings, fake_provider, monkeypatch, action, commit):
+    storage, issued, auth = ledger(settings)
+    command = ["revoke-token", "--id", issued.credential.id] if action == "revocation" else [
+        "purge-audit", "--evaluation-closed-at", (datetime.now(UTC) - timedelta(seconds=1)).isoformat(),
+    ]
+    env = {
+        **os.environ,
+        "PYTHONPATH": os.pathsep.join(value for value in sys.path if value),
+        "ACA_ENVIRONMENT": "test", "ACA_PROVIDER": "fake", "ACA_PAID_CALLS_ENABLED": "false",
+        "ACA_DATABASE_PATH": str(settings.database_path), "ACA_FIXED_COST_MICROUSD": "50000",
+    }
+
+    owner_exit_codes = []
+
+    def change_administrative_state():
+        result = subprocess.run(
+            [sys.executable, "-m", "candidate_agent.ops", *command],
+            env=env, capture_output=True, timeout=5,
+        )
+        owner_exit_codes.append(result.returncode)
+
+    app = api.create_app(settings=settings, provider=fake_provider)
+    with TestClient(app) as client:
+        check = app.state.storage._check_dispatch_stop
+
+        def check_with_owner_change(reservation):
+            if commit == "before_snapshot":
+                change_administrative_state()
+            check(reservation)
+            if commit == "after_snapshot":
+                change_administrative_state()
+
+        monkeypatch.setattr(app.state.storage, "_check_dispatch_stop", check_with_owner_change)
+        response = client.post("/v1/chat", headers=auth, json=QUESTION)
+        assert owner_exit_codes == [0]
+        if commit == "before_snapshot":
+            error(response, 503, "service_unavailable")
+        else:
+            assert response.status_code == 200 and response.json()["answer"] == UNKNOWN
+        error(client.post("/v1/chat", headers=auth, json=QUESTION), 401, "invalid_credential")
+        error(client.get("/v1/access", headers=auth), 401, "invalid_credential")
+    assert fake_provider.calls == int(commit == "after_snapshot")
+    assert usage(storage) == (1, 50_000)
+    assert sql(storage, "SELECT outcome FROM attempts") == [
+        ("success" if commit == "after_snapshot" else "provider_error",),
+    ]
+
+
+def test_lifespan_reports_blocked_audit_and_critical_stop_without_cancelling_them(
+    settings, monkeypatch, capsys,
+):
+    storage, _, auth = ledger(settings)
+    audit_started, stop_started, release = Event(), Event(), Event()
+    monkeypatch.setattr(storage_module, "DATABASE_SHUTDOWN_GRACE_SECONDS", 0.02)
+
+    class Provider:
+        async def generate(self, prompt):
+            if audit_started.is_set():
+                return ProviderOutput('{"status":"unknown","claims":[]}', {"promptTokenCount": 300_000})
+            return ProviderOutput('{"status":"unknown","claims":[]}')
+
+    async def verify():
+        app = api.create_app(settings=settings, provider=Provider())
+        request_body = json.dumps(QUESTION).encode()
+        requests = []
+        try:
+            async with app.router.lifespan_context(app):
+                finalize = app.state.storage.finalize
+                marker = app.state.storage._persist_stop_marker
+
+                def delayed_audit(reservation, **kwargs):
+                    if kwargs["outcome"] == "success":
+                        audit_started.set()
+                        release.wait(5)
+                    return finalize(reservation, **kwargs)
+
+                def delayed_marker():
+                    stop_started.set()
+                    release.wait(5)
+                    return marker()
+
+                monkeypatch.setattr(app.state.storage, "finalize", delayed_audit)
+                monkeypatch.setattr(app.state.storage, "_persist_stop_marker", delayed_marker)
+                requests.append(asyncio.create_task(raw_request(app, auth, receive_chunks(request_body))))
+                await eventually(audit_started.is_set)
+                requests.append(asyncio.create_task(raw_request(app, auth, receive_chunks(request_body))))
+                await eventually(stop_started.is_set)
+            assert not app.state.accepting
+            assert app.state.worker._normal_jobs == 1
+            assert len(app.state.worker._billing_stops) == 1
+            assert sql(storage, "SELECT outcome FROM attempts ORDER BY rowid") == [("pending",), ("pending",)]
+            error(from_frames(await raw_request(app, auth, receive_chunks(request_body))), 503, "service_unavailable")
+            for frames in await asyncio.gather(*requests):
+                error(from_frames(frames), 503, "service_unavailable")
+        finally:
+            release.set()
+        await eventually(lambda: not app.state.worker._normal_jobs and not app.state.worker._billing_stops)
+
+    asyncio.run(verify())
+    assert usage(storage) == (2, 100_000)
+    assert sql(storage, "SELECT stopped FROM budget") == [(1,)]
+    assert sql(storage, "SELECT outcome FROM attempts ORDER BY rowid") == [("success",), ("bound_violation",)]
+    events = [json.loads(line) for line in capsys.readouterr().out.splitlines()]
+    assert any(event["event"] == "database_shutdown" and event["pending_jobs"] == 1 for event in events)
+    stop_attempt = sql(storage, "SELECT id FROM attempts WHERE outcome='bound_violation'")[0][0]
+    assert any(event["event"] == "billing_stop_work"
+               and event["outcome"] == "shutdown_unfinished"
+               and event["attempt_id"] == stop_attempt for event in events)
+
+
+@pytest.mark.parametrize("marker_failure", [False, True])
+def test_critical_stop_failure_reports_durability_and_keeps_latch(settings, monkeypatch, capsys, marker_failure):
+    storage, _, auth = ledger(settings)
+
+    class Provider:
+        async def generate(self, prompt):
+            return ProviderOutput('{"status":"unknown","claims":[]}', {"promptTokenCount": 300_000})
+
+    app = api.create_app(settings=settings, provider=Provider())
+    with TestClient(app) as client:
+        transaction = app.state.storage._transaction
+
+        @contextmanager
+        def fail_sqlite_stop(operation, **kwargs):
+            if operation == "billing_stop":
+                raise ControlError("service_unavailable")
+            with transaction(operation, **kwargs) as db:
+                yield db
+
+        def fail_marker():
+            raise OSError("synthetic filesystem error detail")
+
+        monkeypatch.setattr(app.state.storage, "_transaction", fail_sqlite_stop)
+        if marker_failure:
+            monkeypatch.setattr(app.state.storage, "_persist_stop_marker", fail_marker)
+        response = client.post("/v1/chat", headers=auth, json=QUESTION)
+        error(response, 503, "service_unavailable")
+        error(client.post("/v1/chat", headers=auth, json=QUESTION), 503, "service_unavailable")
+
+    output = capsys.readouterr().out
+    events = [json.loads(line) for line in output.splitlines()]
+    matching = [event for event in events if event["request_id"] == response.headers["X-Request-ID"]]
+    expected = "durable_stop_failed" if marker_failure else "sqlite_stop_write_failed"
+    assert any(event["event"] == "billing_stop" and event["outcome"] == expected for event in matching)
+    assert any(event["event"] == "billing_stop_work" and event["outcome"] == "failed" for event in matching)
+    assert "synthetic filesystem error detail" not in output
+    assert storage.path.with_suffix(".db.billing-stop").is_file() == (not marker_failure)
+    assert sql(storage, "SELECT stopped FROM budget") == [(0,)]
+    assert sql(storage, "SELECT outcome FROM attempts") == [("pending",)]
+    assert usage(storage) == (1, 50_000)

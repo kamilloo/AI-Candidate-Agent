@@ -102,7 +102,7 @@ def emit_control_event(
     output_tokens: int | None = None, known_estimate_microusd: int | None = None,
     elapsed_ms: int | None = None, model: str | None = None,
     reported_total_tokens: int | None = None, reported_output_tokens: int | None = None,
-    potential_output_tokens: int | None = None,
+    potential_output_tokens: int | None = None, pending_jobs: int | None = None,
 ) -> None:
     """Emit internal control codes and server-generated correlation IDs only."""
     import structlog
@@ -120,7 +120,8 @@ def emit_control_event(
                        ("known_estimate_microusd", known_estimate_microusd), ("model", model),
                        ("reported_total_tokens", reported_total_tokens),
                        ("reported_output_tokens", reported_output_tokens),
-                       ("potential_output_tokens", potential_output_tokens)):
+                       ("potential_output_tokens", potential_output_tokens),
+                       ("pending_jobs", pending_jobs)):
         if value is not None:
             fields[key] = value
     if event == "privacy_request_blocked":

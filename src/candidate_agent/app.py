@@ -3,7 +3,7 @@ import asyncio
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from time import monotonic
+from time import monotonic, monotonic_ns
 from typing import Annotated
 from uuid import UUID
 
@@ -21,7 +21,9 @@ from .models import (
     AccessResponse, ChatQuestion, ChatResponse, ErrorCode, ErrorDetail, ErrorResponse,
     HealthResponse, PrivacyRefusal, RecoveryAction,
 )
-from .observability import EventSink, RequestCorrelationMiddleware, configure_logging, emit_event
+from .observability import (
+    EventSink, RequestCorrelationMiddleware, configure_logging, emit_control_event, emit_event,
+)
 from .security import ControlError, valid_token_format
 from .storage import DatabaseWorker, Storage
 
@@ -287,13 +289,22 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
             yield
         finally:
             app.state.accepting = False
+            started = monotonic_ns()
             operations = tuple(app.state.operations)
             for operation in operations:
                 if not operation.cancelling():
                     operation.cancel()
-            if operations:
-                await asyncio.wait(operations, timeout=2)
-            await worker.close()
+            try:
+                if operations:
+                    await asyncio.wait(operations, timeout=2)
+            finally:
+                pending_count = sum(not operation.done() for operation in operations)
+                if pending_count:
+                    emit_control_event(
+                        "http_shutdown", started_ns=started, outcome="unfinished",
+                        pending_jobs=pending_count,
+                    )
+                await worker.close()
 
     app = FastAPI(title="Asystent rekrutacyjny", version="1.0", debug=False, lifespan=lifespan,
                   docs_url=None, redoc_url=None, swagger_ui_oauth2_redirect_url=None, redirect_slashes=False)

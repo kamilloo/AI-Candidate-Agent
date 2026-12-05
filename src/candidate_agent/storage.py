@@ -26,6 +26,9 @@ from .security import (
 DAY_MS = 86_400_000
 WINDOW_MS = 60_000
 MIN_SQLITE_VERSION = (3, 37, 0)
+MAX_BILLING_STOP_JOBS = 100
+BILLING_STOP_BUDGET_SECONDS = 2
+DATABASE_SHUTDOWN_GRACE_SECONDS = 2
 _billing_stop_lock = Lock()
 _billing_stops: set[Path] = set()
 BUCKET = Literal["chat", "access"]
@@ -62,25 +65,23 @@ class DatabaseWorker:
     """
 
     def __init__(self) -> None:
-        self._slots = (asyncio.Semaphore(4), asyncio.Semaphore(1))
-        self._counts = [0, 0]
+        self._normal_slot = asyncio.Semaphore(4)
+        self._billing_slot = asyncio.Semaphore(1)
+        self._normal_jobs = 0
         self._tasks: set[asyncio.Task] = set()
+        self._billing_stops: dict[asyncio.Task, Reservation] = {}
         self._closed = False
 
     async def run(
         self, deadline: float, operation: Callable[..., _WorkResult], *args,
-        critical: bool = False, finish_if_abandoned: bool = False, **kwargs,
+        finish_if_abandoned: bool = False, **kwargs,
     ) -> _WorkResult:
-        pool = int(critical)
-        # Keep a separate slot for durable billing stops. Critical jobs are
-        # only issued by already reserved attempts, at most 100 per ledger.
-        capacity = 100 if critical else 8
-        if self._closed or self._counts[pool] >= capacity:
+        if self._closed or self._normal_jobs >= 8:
             raise ControlError("service_unavailable")
-        self._counts[pool] += 1
+        self._normal_jobs += 1
         abandoned = Event()
         worker = None
-        slot = self._slots[pool]
+        slot = self._normal_slot
 
         def execute() -> _WorkResult:
             budget = _database_budget.set((deadline, abandoned))
@@ -92,7 +93,7 @@ class DatabaseWorker:
 
         def release(task: asyncio.Task) -> None:
             self._tasks.discard(task)
-            self._counts[pool] -= 1
+            self._normal_jobs -= 1
             slot.release()
             if not task.cancelled():
                 task.exception()
@@ -111,14 +112,81 @@ class DatabaseWorker:
             raise ControlError("request_timeout") from None
         finally:
             if worker is None:
-                self._counts[pool] -= 1
+                self._normal_jobs -= 1
             elif not finish_if_abandoned:
                 abandoned.set()
 
+    def submit_billing_stop(
+        self, reservation: "Reservation", operation: Callable[..., bool], **kwargs,
+    ) -> asyncio.Task[bool]:
+        """Accept durable stop work independently of the HTTP waiter.
+
+        The single billing lane retains at most one job per possible reserved
+        attempt. A fresh SQLite budget starts inside the worker thread.
+        """
+        submitted_at = monotonic_ns()
+        dispatched = False
+
+        def report(outcome: str) -> None:
+            emit_control_event(
+                "billing_stop_work", started_ns=submitted_at, outcome=outcome,
+                request_id=reservation.request_id, credential_id=reservation.credential_id,
+                attempt_id=reservation.id,
+            )
+
+        if self._closed or len(self._billing_stops) >= MAX_BILLING_STOP_JOBS:
+            report("not_accepted")
+            raise ControlError("service_unavailable")
+
+        def execute() -> bool:
+            budget = _database_budget.set((monotonic() + BILLING_STOP_BUDGET_SECONDS, Event()))
+            try:
+                return operation(reservation, **kwargs)
+            finally:
+                _database_budget.reset(budget)
+
+        async def persist() -> bool:
+            nonlocal dispatched
+            async with self._billing_slot:
+                dispatched = True
+                return await asyncio.to_thread(execute)
+
+        def completed(task: asyncio.Task) -> None:
+            self._billing_stops.pop(task)
+            if task.cancelled():
+                report("completion_unconfirmed" if dispatched else "not_executed")
+            elif task.exception() is not None:
+                report("failed")
+
+        task = asyncio.create_task(persist())
+        self._billing_stops[task] = reservation
+        task.add_done_callback(completed)
+        return task
+
     async def close(self) -> None:
         self._closed = True
-        if self._tasks:
-            await asyncio.wait(self._tasks, timeout=2)
+        started = monotonic_ns()
+        tasks = self._tasks | self._billing_stops.keys()
+        if not tasks:
+            return
+        try:
+            await asyncio.wait(tasks, timeout=DATABASE_SHUTDOWN_GRACE_SECONDS)
+        finally:
+            pending = {task for task in tasks if not task.done()}
+            normal_pending = len(pending & self._tasks)
+            if normal_pending:
+                emit_control_event(
+                    "database_shutdown", started_ns=started, outcome="unfinished",
+                    pending_jobs=normal_pending,
+                )
+            for task in pending:
+                reservation = self._billing_stops.get(task)
+                if reservation is not None:
+                    emit_control_event(
+                        "billing_stop_work", started_ns=started, outcome="shutdown_unfinished",
+                        request_id=reservation.request_id, credential_id=reservation.credential_id,
+                        attempt_id=reservation.id,
+                    )
 
 
 def utc_now_ms() -> int:
@@ -532,8 +600,15 @@ class Storage:
         with self._transaction("dispatch_stop", immediate=False,
                                request_id=reservation.request_id) as db:
             budget = self._check_accounting(db)
+            credential = db.execute(
+                "SELECT activated_at_ms, expires_at_ms, revoked_at_ms, scope "
+                "FROM credentials WHERE id=?", (reservation.credential_id,),
+            ).fetchone()
+            now = self.clock()
             if (budget["stopped"] or budget["evaluation_closed_at_ms"] is not None
-                    or _billing_stop_active(self.path)):
+                    or _billing_stop_active(self.path) or credential is None
+                    or credential["revoked_at_ms"] is not None or credential["scope"] != "chat"
+                    or not credential["activated_at_ms"] <= now < credential["expires_at_ms"]):
                 raise ControlError("service_unavailable")
 
     def finalize(
@@ -609,7 +684,11 @@ class Storage:
         reason: Literal["bound_violation", "usage_conflict"] = "bound_violation",
     ) -> None:
         started = monotonic_ns()
-        request_id = reservation.request_id if reservation else None
+        correlation = {
+            "request_id": reservation.request_id,
+            "credential_id": reservation.credential_id,
+            "attempt_id": reservation.id,
+        } if reservation else {}
         self.latch_billing_stop()
         marker_written = False
         try:
@@ -617,20 +696,19 @@ class Storage:
             marker_written = True
         except OSError:
             emit_control_event("billing_stop", started_ns=started, outcome="marker_write_failed",
-                               request_id=request_id)
+                               **correlation)
         try:
-            with self._transaction("billing_stop", request_id=request_id) as db:
+            with self._transaction("billing_stop", request_id=correlation.get("request_id")) as db:
                 if db.execute("UPDATE budget SET stopped=1 WHERE id=1").rowcount != 1:
                     raise sqlite3.DatabaseError
         except ControlError:
-            if not marker_written:
-                emit_control_event("billing_stop", started_ns=started,
-                                   outcome="durable_stop_failed", request_id=request_id)
+            emit_control_event(
+                "billing_stop", started_ns=started,
+                outcome="sqlite_stop_write_failed" if marker_written else "durable_stop_failed",
+                **correlation,
+            )
             raise
-        emit_control_event("billing_stop", started_ns=started, outcome=reason,
-                           request_id=request_id,
-                           credential_id=reservation.credential_id if reservation else None,
-                           attempt_id=reservation.id if reservation else None)
+        emit_control_event("billing_stop", started_ns=started, outcome=reason, **correlation)
 
     def _persist_stop_marker(self) -> None:
         # A durable marker survives a SQL write failure and contains no payload.
