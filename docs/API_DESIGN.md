@@ -113,4 +113,6 @@ The browser uses the existing Access and Chat contracts. Verification and refres
 
 The client uses a bearer header and same-origin fetch requests that omit cookies, avoid caching and refuse redirects. An HTTP 401 clears active access. Attempted chat requests contain one `message`. The character counter uses Unicode code points and leaves semantic validation to the backend. A separate countdown applies to each endpoint only for a valid rolling rate-limit response with a valid Retry-After value. A countdown never sends a request. The browser displays a request ID when the UUID in the body matches X-Request-ID.
 
+Exhausted provider allowance is advisory in the browser. The Chat endpoint still makes the privacy decision before attempting a reservation. The page labels chat and access request IDs separately and uses the latest operation's verified ID in the recovery message. If a chat request times out, is cancelled, or loses its connection, its attempt may have already been reserved. The reviewer can refresh the access snapshot explicitly. Sending the question again starts a new request.
+
 The root page links to `/static/styles.css` and `/static/chat.js`. They are the only new routes and are omitted from OpenAPI. See [the M4 browser behavior and verification](DEVELOPMENT.md#m4-polish-recruitment-chat).

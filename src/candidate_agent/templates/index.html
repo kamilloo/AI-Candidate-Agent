@@ -61,6 +61,14 @@
         </div>
         <p id="access-wait" class="wait"></p>
         <p id="access-error" class="error" role="alert"></p>
+        <div id="access-request-panel" class="request-panel" hidden>
+          <label for="access-request-id">Identyfikator ostatniego żądania dostępu</label>
+          <div class="request-row">
+            <input id="access-request-id" class="request-id" readonly>
+            <button type="button" class="secondary" id="copy-access-request" disabled>Kopiuj identyfikator</button>
+          </div>
+          <p id="access-request-copy-status" class="status small" role="status"></p>
+        </div>
       </section>
 
       <section class="panel chat-panel" aria-labelledby="chat-title">
@@ -98,7 +106,7 @@
         </div>
 
         <div id="request-panel" class="request-panel" hidden>
-          <label for="request-id">Identyfikator żądania</label>
+          <label for="request-id">Identyfikator żądania czatu</label>
           <div class="request-row">
             <input id="request-id" class="request-id" readonly>
             <button type="button" class="secondary" id="copy-request" disabled>Kopiuj identyfikator</button>

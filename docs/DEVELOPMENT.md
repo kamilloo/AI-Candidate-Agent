@@ -372,3 +372,17 @@ Browser checks ran against localhost in disposable Chrome 158.0.8127.88 using De
 - Empty application-controlled local and session storage, IndexedDB, Cache API and cookies, no token in requested URLs, and no application console output or chat CSP errors.
 
 Chrome did not perform a native back-forward cache restore during the Back check. A synthetic persisted `pageshow` event exercised the clearing handler inside Chrome. Native cache restoration and cross-browser checks remain M5 acceptance items. Swagger HTML delivery was verified; actual Swagger browser execution remains an independent M5 gate.
+
+## M4.1 Browser quota and request lifecycle
+
+A verified reviewer can still submit a question after provider allowance is exhausted. The browser displays replacement-token or shared-budget guidance. The API decides whether to return a privacy refusal without a provider reservation or reject a professional question at the applicable provider ceiling. Both requests still go through rolling chat admission.
+
+Chat timeout, cancellation and uncertain delivery explain that an attempt may already be consumed and that manual resubmission starts a new request. The allowance snapshot may be stale until the reviewer selects **Odśwież limit**. Chat and access continue to use independent rate buckets.
+
+The answer retains its chat request ID after an access refresh. The access panel shows the latest access request ID. Recovery copying uses the ID of the latest operation when its JSON UUID agrees with the response header. The generated recovery text contains generic guidance and at most that UUID.
+
+The full suite passed 472 tests with zero failures and zero skips, up from 469 at the reviewed M4 baseline. The existing Starlette/AnyIO deprecation warning remains. Three HTTP regressions cover lifetime, global call and global cost exhaustion. They verify privacy refusal without an extra provider call, audit transcript or reservation, followed by the applicable professional-question rejection.
+
+Headless Chrome 158.0.8127.88 ran against a disposable localhost instance with a synthetic profile and a fake provider. It verified the zero-allowance flow, duplicate submission protection, manual refresh, separate request IDs, mismatched access ID rejection, clipboard copying and fallback. It also verified cancellation, an accelerated browser timer, and simulated offline delivery. Cancellation and timeout retained attempts that were already reserved. The checks observed no automatic retry or refresh.
+
+`pip check` passed. The source distribution and wheel built, and the installed-wheel HTTP smoke passed from a different working directory. It checked the packaged interface and asset headers, health, authenticated access and chat, OpenAPI and Swagger HTML. The production gates above still apply, including native back-forward cache, cross-browser and authenticated Swagger verification in M5.

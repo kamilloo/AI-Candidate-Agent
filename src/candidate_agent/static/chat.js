@@ -8,7 +8,10 @@
         logout: byId("logout"), refresh: byId("refresh-access"), accessStatus: byId("access-status"),
         accessSummary: byId("access-summary"), expiry: byId("expires-at"), max: byId("max-queries"),
         remaining: byId("remaining-queries"), quota: byId("quota-snapshot"), accessWait: byId("access-wait"),
-        accessError: byId("access-error"), chatForm: byId("chat-form"), fields: byId("chat-fields"),
+        accessError: byId("access-error"), accessRequest: byId("access-request-panel"),
+        accessRequestId: byId("access-request-id"), copyAccessId: byId("copy-access-request"),
+        accessCopyStatus: byId("access-request-copy-status"), chatForm: byId("chat-form"),
+        fields: byId("chat-fields"),
         question: byId("question"), count: byId("question-count"), send: byId("send-question"),
         cancel: byId("cancel-chat"), chatHint: byId("chat-access-hint"), chatWait: byId("chat-wait"),
         activity: byId("chat-activity"), chatError: byId("error-message"), answer: byId("answer-panel"),
@@ -47,8 +50,8 @@
         invalid_question: "Pytanie ma nieprawidłowy format lub zawiera niedozwoloną treść.",
         rate_limited: "Limit zapytań został przekroczony.",
         credential_quota_exhausted: "Wykorzystano limit prób tego tokena. Poproś o nowy token.",
-        global_call_limit: "Wykorzystano wspólny limit prób. Nowy token go nie odnawia.",
-        cost_limit: "Wykorzystano wspólny budżet. Nowy token go nie odnawia.",
+        global_call_limit: "Wykorzystano wspólny limit prób. Nowy token go nie odnawia. Skontaktuj się z opiekunem rekrutacji.",
+        cost_limit: "Wykorzystano wspólny budżet. Nowy token go nie odnawia. Skontaktuj się z opiekunem rekrutacji.",
         invalid_provider_response: "Nie udało się potwierdzić poprawności odpowiedzi.",
         service_unavailable: "Usługa jest chwilowo niedostępna.",
         request_timeout: "Przekroczono czas obsługi żądania.",
@@ -63,8 +66,7 @@
     let generation = 0;
     let snapshot = null;
     let snapshotStale = false;
-    let quotaBlocked = false;
-    let answerRequestId = "";
+    let quotaExhaustion = null;
     let accessRequestInFlight = null;
     let chatRequestInFlight = null;
     let accessRetryUntil = 0;
@@ -72,7 +74,6 @@
     let countdown = null;
 
     function clearAnswer() {
-        answerRequestId = "";
         ui.answer.hidden = true;
         ui.evidence.hidden = true;
         ui.privacyResult.hidden = true;
@@ -87,12 +88,27 @@
         ui.activity.textContent = "";
     }
 
-    function setCorrelation(id, action = null) {
+    function currentExhaustion() {
+        return quotaExhaustion || (snapshot?.remaining === 0 ? "credential_quota_exhausted" : null);
+    }
+
+    function quotaRecovery() {
+        const exhausted = currentExhaustion();
+        return exhausted === "credential_quota_exhausted" ? "request_new_token" :
+            exhausted ? "contact_owner" : null;
+    }
+
+    function setCorrelation(channel, id, action = null) {
         const latestId = id || "";
-        ui.requestId.value = latestId;
-        ui.request.hidden = !latestId;
-        ui.copyId.disabled = !latestId;
-        ui.idCopyStatus.textContent = "";
+        const isAccess = channel === "access";
+        const field = isAccess ? ui.accessRequestId : ui.requestId;
+        const panel = isAccess ? ui.accessRequest : ui.request;
+        const button = isAccess ? ui.copyAccessId : ui.copyId;
+        const status = isAccess ? ui.accessCopyStatus : ui.idCopyStatus;
+        field.value = latestId;
+        panel.hidden = !latestId;
+        button.disabled = !latestId;
+        status.textContent = "";
         ui.copyStatus.textContent = "";
         const message = action === "contact_owner" ? budgetRequest : accessRequest;
         ui.recovery.value = latestId ? `${message} Identyfikator zgłoszenia: ${latestId}.` : message;
@@ -108,14 +124,15 @@
         activeToken = "";
         snapshot = null;
         snapshotStale = false;
-        quotaBlocked = false;
+        quotaExhaustion = null;
         accessRetryUntil = 0;
         chatRetryUntil = 0;
         ui.token.value = "";
         ui.question.value = "";
         clearErrors();
         clearAnswer();
-        setCorrelation("");
+        setCorrelation("access", "");
+        setCorrelation("chat", "");
         render();
     }
 
@@ -151,13 +168,14 @@
             "Stan z ostatniego sprawdzenia dostępu.";
         ui.fields.disabled = !verified;
         ui.question.readOnly = chatBusy;
+        const exhausted = currentExhaustion();
         ui.chatHint.textContent = !verified ? "Sprawdź dostęp, aby wysłać pytanie." :
-            quotaBlocked || snapshot.remaining === 0 ? "W tym dostępie wysyłanie pytań jest niedostępne." : "";
+            exhausted ? `${errorMessages[exhausted]} Serwer może nadal odmówić odpowiedzi na pytanie o dane prywatne bez zużycia próby.` : "";
         ui.count.textContent = `${length} / ${questionLimit} znaków`;
         ui.count.dataset.overLimit = String(overLimit);
         ui.question.setAttribute("aria-invalid", String(overLimit));
         ui.send.disabled = !verified || accessBusy || chatBusy || chatWait > 0 ||
-            quotaBlocked || snapshot.remaining === 0 || overLimit || !ui.question.value.trim();
+            overLimit || !ui.question.value.trim();
         ui.send.textContent = chatBusy ? "Wysyłanie…" : "Wyślij pytanie";
         ui.cancel.hidden = !chatBusy;
         ui.cancel.disabled = !chatBusy || chatRequestInFlight.signal.aborted;
@@ -226,14 +244,19 @@
             ? action : null;
         let message = knownCode ? errorMessages[code] : "Nie udało się odczytać poprawnej odpowiedzi serwera.";
 
-        if (result.timedOut) message = "Przeglądarka przestała czekać na odpowiedź. Spróbuj ponownie samodzielnie.";
-        else if (result.cancelled) {
-            message = "Przerwano oczekiwanie. Rozpoczęta operacja może nadal zużyć próbę lub naliczyć koszt.";
-        } else if (result.status === undefined) message = "Nie udało się połączyć z usługą. Sprawdź połączenie.";
+        if (result.timedOut) message = "Przeglądarka przestała czekać na odpowiedź.";
+        else if (result.cancelled) message = "Przerwano oczekiwanie.";
+        else if (result.status === undefined) message = "Nie udało się nawiązać lub utrzymać połączenia z usługą.";
         else if (result.status === 401) {
             clearSession();
             guidance = "request_new_token";
             if (!knownCode) message = errorMessages.invalid_credential;
+        }
+
+        if (channel === "chat" && (result.timedOut || result.cancelled ||
+                result.status === undefined || result.status === 504 || (!knownCode && result.status !== 401))) {
+            message += " Rozpoczęta operacja mogła już zużyć próbę i nadal trwać. " +
+                "Ponowne ręczne wysłanie tworzy nowe żądanie. Stan limitu możesz sprawdzić przyciskiem „Odśwież limit”.";
         }
 
         if (result.status === 429 && code === "rate_limited") {
@@ -247,9 +270,9 @@
             }
         }
         if (result.status === 429 && ["credential_quota_exhausted", "global_call_limit", "cost_limit"].includes(code)) {
-            quotaBlocked = true;
+            quotaExhaustion = code;
         }
-        setCorrelation(result.id, guidance);
+        setCorrelation(channel, result.id, guidance);
         const target = channel === "access" ? ui.accessError : ui.chatError;
         target.textContent = message;
     }
@@ -265,7 +288,7 @@
         const controller = new AbortController();
         accessRequestInFlight = controller;
         clearErrors();
-        setCorrelation(answerRequestId);
+        setCorrelation("access", "");
         render();
 
         const result = await request("/v1/access", token, controller);
@@ -281,7 +304,7 @@
             ui.token.value = "";
             snapshot = {expires, max: access.max_queries, remaining: access.remaining_queries};
             snapshotStale = false;
-            setCorrelation(answerRequestId || result.id);
+            setCorrelation("access", result.id, quotaRecovery());
         } else {
             showError(result, "access");
         }
@@ -296,7 +319,7 @@
         snapshotStale = true;
         clearErrors();
         clearAnswer();
-        setCorrelation("");
+        setCorrelation("chat", "");
         ui.activity.textContent = "Oczekiwanie na odpowiedź…";
         render();
 
@@ -322,8 +345,7 @@
             }
             ui.evidence.hidden = !hasEvidence;
             ui.answer.hidden = false;
-            answerRequestId = result.id;
-            setCorrelation(answerRequestId);
+            setCorrelation("chat", result.id, quotaRecovery());
         } else {
             showError(result, "chat");
         }
@@ -362,6 +384,7 @@
         render();
     });
     ui.copyId.addEventListener("click", () => void copy(ui.requestId, ui.idCopyStatus));
+    ui.copyAccessId.addEventListener("click", () => void copy(ui.accessRequestId, ui.accessCopyStatus));
     ui.copyRecovery.addEventListener("click", () => void copy(ui.recovery, ui.copyStatus));
     window.addEventListener("pagehide", clearSession);
     window.addEventListener("pageshow", (event) => {

@@ -40,14 +40,15 @@ def test_polish_template_controls_and_notice_from_another_working_directory(sett
         "Asystent rekrutacyjny", "Tryb testowy", "Rzeczywiste wywołania modelu AI są wyłączone.",
         "Pytania dotyczące prywatnych danych osobowych kandydata są odrzucane przed przekazaniem zapytania do modelu AI.",
         "rozmowy", "właściciel aplikacji", "Rozliczenia przechowujemy osobno",
-        "Pytanie o kandydata", "Ważność do (czas polski)", "Odśwież limit", "Identyfikator żądania",
+        "Pytanie o kandydata", "Ważność do (czas polski)", "Odśwież limit",
+        "Identyfikator żądania czatu", "Identyfikator ostatniego żądania dostępu",
         "dotychczasowej korespondencji rekrutacyjnej", "Kopiuj wiadomość", "Dokumentacja API",
     ):
         assert copy in response.text
     assert response.text.index("Prywatność i zapis rozmowy") < response.text.index('id="chat-form"')
     form = FormControls()
     form.feed(response.text)
-    for identifier in ("reviewer-token", "question", "request-id", "recovery-request"):
+    for identifier in ("reviewer-token", "question", "request-id", "access-request-id", "recovery-request"):
         assert identifier in form.labels
         assert "name" not in form.elements[identifier][1]
     assert form.elements["reviewer-token"][1]["type"] == "password"
