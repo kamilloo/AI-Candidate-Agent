@@ -514,7 +514,8 @@ class Storage:
         refusal = screen_question(question, request_id=request_id, credential_id=credential.id)
         if refusal is not None:
             return refusal
-        if self.settings.provider == "gemini" and question != DEMO_QUESTION:
+        if (self.settings.provider == "gemini" and self.settings.gemini_profile == "synthetic"
+                and question != DEMO_QUESTION):
             raise ControlError("invalid_question")
         safe_question, redacted = sanitize_audit(question)
         return PreparedChat(safe_question, self._reserve(token, request_id, safe_question, redacted))

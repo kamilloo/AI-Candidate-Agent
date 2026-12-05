@@ -2,6 +2,7 @@
 import asyncio
 import json
 import logging
+from hashlib import sha256
 from pathlib import Path
 
 import httpx
@@ -23,6 +24,7 @@ from candidate_agent.config import (
 from candidate_agent.security import ControlError
 from candidate_agent.storage import Storage
 
+from test_agent import approved_fixture, write_profile  # noqa: F401
 from test_gemini_transport import envelope
 from test_storage import sql, usage
 
@@ -76,6 +78,59 @@ def test_demo_rejects_modified_fixture_and_constructor_bypasses(options, tmp_pat
             pytest.fail("Gemini must not silently fall back")
 
 
+def test_demo_accepts_dotted_aq_key_without_exposing_it(options):
+    key = "AQ.synthetic-fixture"
+    settings = Settings(**(options | {"provider_api_key": key}))
+    agent.GeminiProvider(settings=settings)
+    assert key not in repr(settings)
+    assert "provider_api_key" not in settings.model_dump()
+
+
+@pytest.mark.parametrize("key", ["AQ. extra", "AQ.\nextra", "AQ./extra"])
+def test_demo_rejects_unsafe_dotted_keys(options, key):
+    with pytest.raises(ValidationError):
+        Settings(**(options | {"provider_api_key": key}))
+
+
+@pytest.mark.parametrize("inconsistent", [
+    {"gemini_profile": "candidate"},
+    {"gemini_candidate_data_authorized": True},
+    {"environment": "test"},
+    {"environment": "production"},
+    {"paid_calls_enabled": True},
+    {"provider": "fake"},
+])
+def test_candidate_mode_requires_separate_owner_authorization(options, inconsistent):
+    values = options | {"gemini_profile": "candidate", "gemini_candidate_data_authorized": True}
+    if "gemini_profile" in inconsistent or "gemini_candidate_data_authorized" in inconsistent:
+        values = options
+    with pytest.raises(ValidationError):
+        Settings(**(values | inconsistent))
+    forged = Settings(**values).model_copy(update=inconsistent)
+    with pytest.raises(ControlError, match="service_unavailable"):
+        agent.GeminiProvider(settings=forged)
+
+
+def test_candidate_mode_rejects_unapproved_and_modified_profiles(
+    options, approved_fixture, write_profile, monkeypatch,
+):
+    values = options | {"gemini_profile": "candidate", "gemini_candidate_data_authorized": True}
+    with pytest.raises(ControlError, match="service_unavailable"):
+        agent.GeminiProvider(settings=Settings(**values))
+
+    path = write_profile(approved_fixture)
+    raw = path.read_bytes()
+    monkeypatch.setattr(agent, "_APPROVED_PROFILE_SHA256", sha256(raw).hexdigest())
+    settings = Settings(**(values | {"profile_path": path}))
+    assert len(agent.GeminiProvider(settings=settings).demo_profile.records) == 39
+    path.write_bytes(raw + b"\n")
+    Storage.initialize(settings)
+    with pytest.raises(ConfigurationError):
+        with local_client(create_app(settings=settings)):
+            pytest.fail("Modified candidate profile was accepted")
+    assert usage(Storage(settings)) == (0, 0)
+
+
 class Chunks(httpx.AsyncByteStream):
     def __init__(self, chunks):
         self.chunks = chunks
@@ -91,6 +146,61 @@ class Chunks(httpx.AsyncByteStream):
 
 def local_client(app):
     return TestClient(app, base_url="http://127.0.0.1:8000", client=("127.0.0.1", 12345))
+
+
+def test_candidate_mode_uses_approved_evidence_and_keeps_original_ledger(
+    options, approved_fixture, write_profile, monkeypatch,
+):
+    path = write_profile(approved_fixture)
+    monkeypatch.setattr(agent, "_APPROVED_PROFILE_SHA256", sha256(path.read_bytes()).hexdigest())
+    synthetic = Settings(**options)
+    candidate = Settings(**(options | {
+        "gemini_profile": "candidate", "gemini_candidate_data_authorized": True, "profile_path": path,
+    }))
+    Storage.initialize(synthetic)
+    ledger = Storage(synthetic)
+    headers = {"Authorization": f"Bearer {ledger.create_token().token}"}
+    requests = []
+    quote = agent.load_approved_profile(path).lookup("SUM-001").text
+
+    class Network(httpx.AsyncBaseTransport):
+        def __init__(self, **options):
+            pass
+
+        async def handle_async_request(self, request):
+            body = json.loads(request.content)
+            evidence, question = (json.loads(item["text"]) for item in body["contents"][0]["parts"])
+            requests.append((question["pytanie"], len(evidence["rekordy_cv"])))
+            assert usage(ledger) == (len(requests), len(requests) * DEMO_RESERVATION_UNITS)
+            if len(requests) == 1:
+                body = envelope()
+            else:
+                body = envelope(text=json.dumps({
+                    "status": "answered",
+                    "claims": [{"text": quote, "quote": quote, "evidence_id": "SUM-001"}],
+                }))
+            return httpx.Response(200, stream=Chunks([json.dumps(body).encode()]))
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", Network)
+    with local_client(create_app(settings=synthetic)) as client:
+        assert client.post("/v1/chat", headers=headers, json={"message": DEMO_QUESTION}).status_code == 200
+    first = sql(ledger, "SELECT id, reserved_microusd, outcome FROM attempts")
+    with local_client(create_app(settings=candidate)) as client:
+        page = client.get("/").text
+        assert "zatwierdzonym profilem kandydata" in page and "przekazywane do Google" in page
+        assert quote not in page and DEMO_QUESTION not in page
+        refusal = client.post("/v1/chat", headers=headers, json={"message": "Jaki jest prywatny adres kandydata?"})
+        assert refusal.json()["status"] == "privacy_restricted"
+        assert client.post("/v1/chat", headers=headers, json={"message": "https://example.invalid"}).status_code == 422
+        assert len(requests) == 1 and usage(ledger) == (1, DEMO_RESERVATION_UNITS)
+        question = "Jakie doświadczenie opisuje CV kandydata?"
+        result = client.post("/v1/chat", headers=headers, json={"message": question})
+        assert result.status_code == 200 and result.json()["evidence"][0]["id"] == "SUM-001"
+        request_id = result.json()["request_id"]
+    assert requests == [(DEMO_QUESTION, 2), (question, 39)]
+    assert usage(ledger) == (2, 2 * DEMO_RESERVATION_UNITS)
+    assert sql(ledger, "SELECT id, reserved_microusd, outcome FROM attempts ORDER BY rowid")[:1] == first
+    assert sql(ledger, "SELECT status FROM question_audit WHERE request_id = ?", (request_id,)) == [("answered",)]
 
 
 @pytest.mark.parametrize(("case", "status", "outcome"), [

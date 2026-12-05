@@ -19,7 +19,13 @@
         data-timeout-ms="{{ ui.browser_timeout_ms }}" data-rate-window-seconds="{{ ui.rate_window_seconds }}">
     <section class="intro" aria-labelledby="page-title">
       <h1 id="page-title">Asystent rekrutacyjny</h1>
-      {% if ui.gemini_demo %}
+      {% if ui.gemini_candidate %}
+      <p>Zadaj pytanie o doświadczenie, projekty lub kompetencje udokumentowane w oficjalnym CV kandydata.</p>
+      <div class="mode-notice">
+        <strong>Lokalna demonstracja Gemini z zatwierdzonym profilem kandydata</strong>
+        <span>{{ ui.future_model }} przetwarza rekordy z oficjalnego CV i zaakceptowane pytania w usłudze Google.</span>
+      </div>
+      {% elif ui.gemini_demo %}
       <p>Jedno pytanie do testu połączenia: „{{ ui.demo_question }}”</p>
       <div class="mode-notice">
         <strong>Lokalna demonstracja Gemini</strong>
@@ -43,7 +49,9 @@
         Chroniony dostęp offline ma właściciel aplikacji. Zapisy aplikacji i kontrolowane kopie zapasowe
         usuwamy najpóźniej {{ ui.retention_days }} dni po zakończeniu oceny.
         Rozliczenia przechowujemy osobno. Pytania nie tworzą pamięci rozmowy.</p>
-      {% if ui.gemini_demo %}
+      {% if ui.gemini_candidate %}
+      <p>Zaakceptowane pytania i zatwierdzone rekordy z CV są przekazywane do Google. Google stosuje własne zasady przetwarzania i retencji. Podany czas retencji dotyczy zapisów aplikacji i jej kopii.</p>
+      {% elif ui.gemini_demo %}
       <p>Google przetwarza dane testowe według własnych zasad. Podany czas retencji dotyczy zapisów aplikacji i jej kopii.</p>
       {% endif %}
     </details>
@@ -143,7 +151,7 @@
         <p>Rozmowa w przeglądarce i udokumentowany dostęp programistyczny do informacji o kwalifikacjach i doświadczeniu kandydata.</p>
         <h2>Założenia i ograniczenia implementacyjne</h2>
         <dl class="constraints">
-          <div><dt>Język i źródło</dt><dd>Język {{ ui.language }}. Wyłącznie zatwierdzone informacje z oficjalnego CV. W trybie testowym używany jest profil testowy.</dd></div>
+          <div><dt>Język i źródło</dt><dd>Język {{ ui.language }}. {% if ui.gemini_candidate %}Wyłącznie zatwierdzone rekordy z oficjalnego CV kandydata.{% else %}Wyłącznie zatwierdzone informacje z oficjalnego CV. W trybie testowym używany jest profil testowy.{% endif %}</dd></div>
           <div><dt>Pamięć rozmowy</dt><dd>Każde pytanie jest rozpatrywane niezależnie.</dd></div>
           <div><dt>Pytanie</dt><dd>{{ ui.question_chars }} znaków Unicode. Tylko tekst, bez linków, dokumentów, załączników i wklejonego kodu.</dd></div>
           <div><dt>Treść żądania HTTP</dt><dd>{{ ui.body_bytes }} B.</dd></div>
@@ -164,7 +172,7 @@
           {% endif %}
           <div><dt>Format odpowiedzi modelu</dt><dd>JSON do {{ ui.model_json_bytes }} B, do {{ ui.claim_count }} twierdzeń. Tekst twierdzenia do {{ ui.claim_text_chars }} znaków, identyfikator dowodu do {{ ui.evidence_id_chars }}, cytat do {{ ui.quote_chars }}.</dd></div>
           <div><dt>Tokeny modelu i opłaty</dt><dd>{{ ui.sdk_output_tokens }} tokenów to ustawienie generowania w adapterze testowym. Produkcyjne limity rozliczanych tokenów wejścia i wyjścia oraz koszt rezerwacji nie są zweryfikowane.</dd></div>
-          <div><dt>Prywatność i retencja</dt><dd>Wykrywanie próśb o prywatne dane jest możliwe tylko w rozpoznawalnych przypadkach. Zapisy aplikacji i ich kopie są usuwane do {{ ui.retention_days }} dni po zakończeniu oceny, a rozliczenia są zachowywane oddzielnie. Przy uruchomieniu dostawcy zewnętrznego będą obowiązywać również jego własne zasady przetwarzania i retencji, które wymagają odrębnej weryfikacji.</dd></div>
+          <div><dt>Prywatność i retencja</dt><dd>Wykrywanie próśb o prywatne dane jest możliwe tylko w rozpoznawalnych przypadkach. Zapisy aplikacji i ich kopie są usuwane do {{ ui.retention_days }} dni po zakończeniu oceny, a rozliczenia są zachowywane oddzielnie. {% if ui.gemini_demo %}Google stosuje własne zasady przetwarzania i retencji.{% else %}Przy uruchomieniu dostawcy zewnętrznego będą obowiązywać również jego własne zasady przetwarzania i retencji, które wymagają odrębnej weryfikacji.{% endif %}</dd></div>
           <div><dt>Dostępność</dt><dd>{% if ui.gemini_demo %}Tylko lokalny test właściciela.{% else %}Tryb offline.{% endif %} Zadanie nie określa gwarancji czasu odpowiedzi ani równoległej obsługi.</dd></div>
           <div><dt>Odzyskiwanie dostępu</dt><dd>Dotychczasowa korespondencja rekrutacyjna. Zmiana tokena nie odnawia wspólnego limitu.</dd></div>
         </dl>
