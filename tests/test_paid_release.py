@@ -404,3 +404,194 @@ def test_launcher_uses_one_worker_and_ignores_forwarding(paid_settings, tmp_path
     assert main(["serve-paid", "--authorization-file", str(nonce_file)]) == 0
     config, = recorded
     assert (config.workers, config.proxy_headers, config.access_log, config.lifespan) == (1, False, False, "on")
+
+
+@pytest.fixture
+def historical_paid(paid):
+    token = paid.create_token(max_calls=4).token
+    paid.start_paid_worker(paid.authorize_paid_start(billing_attested=True))
+    try:
+        for _ in range(4):
+            prepared = paid.prepare_chat(token, str(uuid4()), QUESTION)
+            paid.finalize(prepared.reservation, outcome="provider_error", known_estimate_microusd=123)
+    finally:
+        paid.finish_paid_worker()
+    paid.create_token(max_calls=4)
+    return paid
+
+
+def migrate_evaluation(paid):
+    ledger_id = paid.accounting_summary()["ledger_id"]
+    paid.transition_to_evaluation(expected_ledger_id=ledger_id, expected_calls=5, expected_paid_calls=4)
+    return Storage(paid.settings.model_copy(update={
+        "gemini_release": "paid_candidate_evaluation", "fixed_cost_microusd": 20_000,
+        "default_token_calls": 100,
+    }))
+
+
+@pytest.fixture
+def evaluation(historical_paid):
+    return migrate_evaluation(historical_paid)
+
+
+def test_evaluation_transition_preserves_history_and_invalidates_old_startup(historical_paid, monkeypatch):
+    paid = historical_paid
+    before = paid.accounting_summary()
+    tables = ("budget", "attempts", "paid_attempts", "credentials", "paid_credentials", "question_audit")
+    history = {table: sql(paid, f"SELECT * FROM {table}") for table in tables}
+    old_nonce = paid.authorize_paid_start(billing_attested=True)
+    monkeypatch.setattr("candidate_agent.ops.load_settings", lambda: paid.settings)
+    args = ["transition-evaluation", "--expected-ledger-id", before["ledger_id"],
+            "--expected-calls", "5", "--expected-paid-calls", "4"]
+    assert main(args) == 0
+    evaluation = Storage(paid.settings.model_copy(update={
+        "gemini_release": "paid_candidate_evaluation", "fixed_cost_microusd": 20_000,
+    }))
+    assert {table: sql(paid, f"SELECT * FROM {table}") for table in tables} == history
+    summary = evaluation.accounting_summary()
+    assert summary["ledger_id"] == before["ledger_id"]
+    assert summary["lifetime_attempts"] == 5
+    assert (summary["synthetic_attempts"], summary["synthetic_units"]) == (1, 50_000)
+    assert (summary["historical_paid_attempts"], summary["historical_paid_reserved_microusd"]) == (4, 2_000_000)
+    assert (summary["evaluation_attempts"], summary["evaluation_reserved_microusd"]) == (0, 0)
+    assert sql(paid, "SELECT startup_digest, startup_expires_ms FROM paid_release") == [(None, None)]
+    with pytest.raises(ControlError, match="paid_startup_blocked"):
+        evaluation.start_paid_worker(old_nonce)
+    assert main(args) == 1
+    assert evaluation.accounting_summary() == summary
+
+
+@pytest.mark.parametrize(("blocker", "code"), [
+    ("active", "paid_startup_blocked"),
+    ("pending", "pending_evaluation_history"),
+    ("audit_pending", "pending_evaluation_history"),
+    ("audit_missing", "inconsistent_evaluation_audit"),
+    ("inconsistent", "service_unavailable"),
+    ("sqlite_stop", "paid_startup_blocked"),
+    ("marker_stop", "paid_startup_blocked"),
+    ("wrong_ledger", "unexpected_ledger_totals"),
+])
+def test_evaluation_transition_fails_closed(historical_paid, blocker, code):
+    paid = historical_paid
+    ledger_id = paid.accounting_summary()["ledger_id"]
+    calls = 5
+    paid_calls = 4
+    if blocker in ("active", "pending"):
+        paid.start_paid_worker(paid.authorize_paid_start(billing_attested=True))
+    try:
+        if blocker == "pending":
+            paid.prepare_chat(paid.create_token(max_calls=1).token, str(uuid4()), QUESTION)
+            paid.finish_paid_worker()
+            calls, paid_calls = 6, 5
+        elif blocker == "audit_pending":
+            sql(paid, "UPDATE question_audit SET status='pending'")
+        elif blocker == "audit_missing":
+            sql(paid, "DELETE FROM question_audit")
+        elif blocker == "inconsistent":
+            sql(paid, "UPDATE budget SET calls_used=4")
+        elif blocker == "sqlite_stop":
+            sql(paid, "UPDATE budget SET stopped=1")
+        elif blocker == "marker_stop":
+            paid._persist_stop_marker()
+        elif blocker == "wrong_ledger":
+            ledger_id = str(uuid4())
+        with pytest.raises(ControlError, match=code):
+            paid.transition_to_evaluation(expected_ledger_id=ledger_id, expected_calls=calls,
+                                          expected_paid_calls=paid_calls)
+        assert sql(paid, "SELECT name FROM sqlite_schema WHERE name='evaluation_attempts'") == []
+    finally:
+        if blocker == "active":
+            paid.finish_paid_worker()
+
+
+def test_evaluation_transition_rolls_back_ddl_on_failure(historical_paid, monkeypatch):
+    paid = historical_paid
+    before = paid.accounting_summary()
+    apply_schema = paid._apply_schema
+
+    def interrupt(db, resource):
+        apply_schema(db, resource)
+        raise RuntimeError("interrupted migration")
+
+    monkeypatch.setattr(paid, "_apply_schema", interrupt)
+    with pytest.raises(RuntimeError, match="interrupted migration"):
+        paid.transition_to_evaluation(expected_ledger_id=before["ledger_id"], expected_calls=5,
+                                      expected_paid_calls=4)
+    assert Storage(paid.settings).accounting_summary() == before
+
+
+def test_evaluation_ceiling_and_failed_final_attempt(evaluation, historical_paid, monkeypatch):
+    provider_calls = []
+    class Network(httpx.AsyncBaseTransport):
+        def __init__(self, **kwargs):
+            pass
+
+        async def handle_async_request(self, request):
+            provider_calls.append(request)
+            assert evaluation.accounting_summary()["evaluation_reserved_microusd"] == 2_000_000
+            return httpx.Response(200, stream=Chunks([json.dumps(envelope(text="invalid JSON")).encode()]))
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", Network)
+    issued = evaluation.create_token()
+    assert issued.credential.max_queries == 100
+    assert issued.credential.expires_at_ms - issued.credential.activated_at_ms == 7 * 86_400_000
+    with pytest.raises(ControlError, match="invalid_token_options"):
+        evaluation.create_token(max_calls=101)
+    others = [evaluation.create_token(max_calls=2) for _ in range(2)]
+    with paid_client(evaluation, evaluation.authorize_paid_start(billing_attested=True)) as client:
+        storage = client.app.state.storage
+        now = [storage.clock()]
+        storage.clock = lambda: now[0]
+        access = client.get("/v1/access", headers={"Authorization": f"Bearer {issued.token}"})
+        assert access.json()["remaining_queries"] == 100
+        for index in range(99):
+            now[0] += 60_000
+            prepared = storage.prepare_chat(issued.token, str(uuid4()), QUESTION)
+            assert prepared.reservation.reserved_microusd == 20_000
+            storage.finalize(prepared.reservation, outcome=("timeout", "cancelled")[index % 2])
+
+        entrants = Barrier(2)
+        def chat(credential):
+            entrants.wait(timeout=5)
+            return client.post("/v1/chat", headers={"Authorization": f"Bearer {credential.token}"},
+                               json=json.loads(QUESTION))
+
+        with ThreadPoolExecutor(max_workers=2) as executor:
+            responses = list(executor.map(chat, others))
+        assert sorted(response.status_code for response in responses) == [429, 502]
+        rejected = next(response for response in responses if response.status_code == 429)
+        assert rejected.json()["error"]["code"] == "global_call_limit"
+        assert len(provider_calls) == 1
+
+    summary = Storage(evaluation.settings).accounting_summary()
+    assert (summary["evaluation_attempts"], summary["evaluation_reserved_microusd"]) == (100, 2_000_000)
+    assert (summary["lifetime_attempts"], summary["paid_reserved_microusd"]) == (105, 4_000_000)
+    assert sql(evaluation, "SELECT count(DISTINCT reserved_microusd), min(reserved_microusd) "
+               "FROM attempts JOIN evaluation_attempts ON id=attempt_id") == [(1, 20_000)]
+    with pytest.raises(ControlError, match="service_unavailable"):
+        historical_paid.transition_to_evaluation(expected_ledger_id=summary["ledger_id"], expected_calls=5,
+                                                 expected_paid_calls=4)
+    assert evaluation.accounting_summary() == summary
+
+
+def test_evaluation_billing_anomaly_keeps_reservation_and_stops(evaluation, monkeypatch):
+    class Network(httpx.AsyncBaseTransport):
+        def __init__(self, **kwargs):
+            pass
+
+        async def handle_async_request(self, request):
+            result = envelope()
+            result["usageMetadata"] = {"promptTokenCount": 16_385, "totalTokenCount": 16_385}
+            return httpx.Response(200, stream=Chunks([json.dumps(result).encode()]))
+
+    monkeypatch.setattr(httpx, "AsyncHTTPTransport", Network)
+    token = evaluation.create_token().token
+    with paid_client(evaluation, evaluation.authorize_paid_start(billing_attested=True)) as client:
+        assert client.post("/v1/chat", headers={"Authorization": f"Bearer {token}"},
+                           json=json.loads(QUESTION)).status_code == 503
+    summary = evaluation.accounting_summary()
+    assert summary["stopped"] and summary["evaluation_reserved_microusd"] == 20_000
+    assert sql(evaluation, "SELECT stopped FROM budget") == [(1,)]
+    assert evaluation.path.with_suffix(".db.billing-stop").exists()
+    assert agent.estimate_microusd(evaluation.settings.max_billable_input_tokens,
+                                  evaluation.settings.max_billable_output_tokens) == 5_596
