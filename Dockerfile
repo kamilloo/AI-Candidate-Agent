@@ -5,6 +5,8 @@ WORKDIR /app
 COPY pyproject.toml ./
 COPY src/candidate_agent/ ./src/candidate_agent/
 RUN python -m pip install --no-cache-dir . \
+    && python -m pip check \
+    && python -c "from candidate_agent.app import create_app; from google import genai" \
     && mkdir -p /app/data /app/private
 
 USER 10001:10001

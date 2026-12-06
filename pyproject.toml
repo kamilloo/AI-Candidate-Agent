@@ -14,12 +14,13 @@ dependencies = [
     "pydantic-settings==2.14.1",
     "PyYAML==6.0.3",
     "google-genai==3.7.0",
+    "httpx==0.28.1",
     "structlog==25.5.0",
     "Jinja2==3.1.6",
 ]
 
 [project.optional-dependencies]
-test = ["pytest==9.0.2", "httpx==0.28.1"]
+test = ["pytest==9.0.2"]
 
 [tool.setuptools.packages.find]
 where = ["src"]
