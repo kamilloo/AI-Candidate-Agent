@@ -19,7 +19,7 @@
         privacyResult: byId("privacy-result"), evidence: byId("evidence-panel"),
         evidenceList: byId("evidence-list"), request: byId("request-panel"), requestId: byId("request-id"),
         copyId: byId("copy-request"), idCopyStatus: byId("request-copy-status"),
-        recovery: byId("recovery-request"), guidance: byId("recovery-guidance"),
+        recovery: byId("recovery-request"), recoveryAction: byId("recovery-action"),
         copyRecovery: byId("copy-recovery"), copyStatus: byId("copy-status"),
     };
 
@@ -31,7 +31,6 @@
     });
     const uuid = /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i;
     const utcExpiry = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/;
-    const defaultGuidance = "Skontaktuj się z opiekunem w dotychczasowej korespondencji rekrutacyjnej.";
     const accessRequest = "Dzień dobry, proszę o pomoc w uzyskaniu dostępu do asystenta rekrutacyjnego.";
     const availabilityRequest = "Dzień dobry, proszę o informację o dostępności asystenta rekrutacyjnego.";
     const statusLabels = {
@@ -57,9 +56,9 @@
         request_timeout: "Przekroczono czas obsługi żądania.",
     };
     const recoveryActions = {
-        request_new_token: "O pomoc lub nowy token poproś w dotychczasowej korespondencji rekrutacyjnej.",
+        request_new_token: "W wiadomości możesz poprosić o pomoc lub nowy token.",
         retry_later: "Spróbuj ponownie samodzielnie po upływie czasu oczekiwania.",
-        contact_owner: "O dostępność zapytaj w dotychczasowej korespondencji.",
+        contact_owner: "W wiadomości możesz zapytać o dostępność asystenta.",
     };
 
     let activeToken = "";
@@ -112,7 +111,8 @@
         ui.copyStatus.textContent = "";
         const message = action === "contact_owner" ? availabilityRequest : accessRequest;
         ui.recovery.value = latestId ? `${message} Identyfikator zgłoszenia: ${latestId}.` : message;
-        ui.guidance.textContent = action ? recoveryActions[action] : defaultGuidance;
+        ui.recoveryAction.textContent = action ? recoveryActions[action] : "";
+        ui.recoveryAction.hidden = !action;
     }
 
     function clearSession() {

@@ -17,6 +17,7 @@ class FormControls(HTMLParser):
         self.elements = {}
         self.labels = set()
         self.scripts = []
+        self.links = []
 
     def handle_starttag(self, tag, attributes):
         attributes = dict(attributes)
@@ -26,6 +27,8 @@ class FormControls(HTMLParser):
             self.labels.add(attributes.get("for"))
         if tag == "script":
             self.scripts.append(attributes.get("src"))
+        if tag == "a":
+            self.links.append(attributes)
 
 
 def test_polish_template_controls_and_notice_from_another_working_directory(settings, monkeypatch, tmp_path):
@@ -42,7 +45,7 @@ def test_polish_template_controls_and_notice_from_another_working_directory(sett
         "rozmowy", "właściciel aplikacji", "Odpowiedzi mogą zawierać błędy.",
         "Pytanie o kandydata", "Ważność do (czas polski)", "Odśwież limit",
         "Identyfikator żądania czatu", "Identyfikator ostatniego żądania dostępu",
-        "dotychczasowej korespondencji rekrutacyjnej", "Kopiuj wiadomość", "Dokumentacja API",
+        "Napisz do", "Kopiuj wiadomość", "Portfolio", "Dokumentacja API", "CV (PDF)",
     ):
         assert copy in response.text
     assert response.text.index("Prywatność i zapis rozmowy") < response.text.index('id="chat-form"')
@@ -58,6 +61,14 @@ def test_polish_template_controls_and_notice_from_another_working_directory(sett
     assert "disabled" in form.elements["send-question"][1]
     assert form.scripts == ["/static/chat.js"]
     assert form.elements["access-form"][1]["method"] == "post"
+    header = FormControls()
+    header.feed(response.text.split("</header>", 1)[0])
+    assert [link["href"] for link in header.links] == ["https://kamilpietka.dev", "/docs"]
+    [cv] = [link for link in form.links if link["href"].endswith(".pdf")]
+    assert cv["href"] == "https://kamilpietka.dev/assets/kamil-pietka-cv.pdf"
+    assert cv["target"] == "_blank" and set(cv["rel"].split()) == {"noopener", "noreferrer"}
+    assert 'Napisz do <a href="mailto:kamil.pietka85@gmail.com">kamil.pietka85@gmail.com</a>.' in response.text
+    assert "hidden" in form.elements["recovery-action"][1]
 
 
 def test_public_limits_follow_effective_settings_and_keep_accounting_private(settings):
@@ -151,6 +162,9 @@ def test_chat_assets_and_csp_are_narrow_and_do_not_create_business_routes(settin
         assert forbidden not in script.text
     assert "https://" not in script.text and "https://" not in styles.text
     assert "textContent" in script.text
+    assert 'byId("recovery-action")' in script.text
+    assert "korespondencji" not in script.text
+    assert "Identyfikator zgłoszenia" in script.text
     assert 'credentials: "omit"' in script.text and 'redirect: "error"' in script.text
     assert 'JSON.stringify({message: ui.question.value})' in script.text
 

@@ -11,7 +11,10 @@
   <header class="site-header">
     <div class="page header-row">
       <span class="site-label">Profil zawodowy</span>
-      <a href="/docs">Dokumentacja API</a>
+      <nav class="header-links" aria-label="Linki do profilu">
+        <a href="https://kamilpietka.dev">Portfolio</a>
+        <a href="/docs">Dokumentacja API</a>
+      </nav>
     </div>
   </header>
 
@@ -33,7 +36,11 @@
       <p>Przyjęte pytania i zweryfikowane odpowiedzi zapisujemy do oceny i diagnostyki. Dostęp do zapisów ma właściciel aplikacji.
         Zapisy aplikacji i kontrolowane kopie usuwamy najpóźniej {{ ui.retention_days }} dni po zakończeniu oceny.
         Każde pytanie jest rozpatrywane niezależnie.</p>
+      {% if ui.test_mode %}
       <p>{{ ui.processing_notice }}</p>
+      {% else %}
+      <p>Przyjęte pytania i informacje z CV są przetwarzane przez Google Gemini.</p>
+      {% endif %}
     </details>
 
     <div class="workspace">
@@ -76,7 +83,10 @@
       </section>
 
       <section class="panel chat-panel" aria-labelledby="chat-title">
-        <h2 id="chat-title">Pytanie o kandydata</h2>
+        <div class="chat-heading">
+          <h2 id="chat-title">Pytanie o kandydata</h2>
+          <a href="https://kamilpietka.dev/assets/kamil-pietka-cv.pdf" target="_blank" rel="noopener noreferrer">CV (PDF)</a>
+        </div>
         <p id="chat-access-hint" class="muted">Sprawdź dostęp, aby wysłać pytanie.</p>
         <form id="chat-form" method="post" action="/">
           <fieldset id="chat-fields" disabled>
@@ -124,7 +134,8 @@
       </section>
       <section class="panel recovery-panel" aria-labelledby="recovery-title">
         <h2 id="recovery-title">Odzyskiwanie dostępu</h2>
-        <p id="recovery-guidance">Skontaktuj się z opiekunem w dotychczasowej korespondencji rekrutacyjnej.</p>
+        <p>Napisz do <a href="mailto:kamil.pietka85@gmail.com">kamil.pietka85@gmail.com</a>.</p>
+        <p id="recovery-action" hidden></p>
         <label for="recovery-request">Treść wiadomości</label>
         <textarea id="recovery-request" rows="3" readonly>Dzień dobry, proszę o pomoc w uzyskaniu dostępu do asystenta rekrutacyjnego.</textarea>
         <button type="button" class="secondary" id="copy-recovery" disabled>Kopiuj wiadomość</button>

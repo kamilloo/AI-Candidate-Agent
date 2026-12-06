@@ -25,7 +25,11 @@ a:hover { text-decoration-thickness: .12em; }
 
 .page { width: min(100% - 3rem, 72rem); margin-inline: auto; }
 .site-header { border-top: 4px solid var(--accent); border-bottom: 1px solid var(--line); background: var(--surface); }
-.header-row { display: flex; justify-content: space-between; align-items: center; gap: 1rem; min-height: 3.5rem; }
+.header-row { display: flex; flex-wrap: wrap; justify-content: space-between; align-items: center; gap: .35rem 1rem; min-height: 3.5rem; }
+.header-links, .chat-heading { display: flex; flex-wrap: wrap; align-items: baseline; gap: .35rem 1rem; }
+.header-links, .chat-heading a { margin-inline-start: auto; }
+.header-links { justify-content: flex-end; }
+.chat-heading a { white-space: nowrap; font-size: .9rem; font-weight: 600; }
 .site-label { font-weight: 700; }
 .header-row a { font-size: .9rem; font-weight: 600; }
 main { padding-block: 2.5rem 3rem; }
