@@ -458,3 +458,156 @@ Gemini now returns a strict JSON object with `status`, `answer` (up to 720 chara
 The server resolves IDs against the approved profile and returns trusted source labels in first-citation order. It screens generated and assembled answers against the combined text of the cited records and checks labels separately. The M6B.2 plain employer-name allowance still requires supporting cited text for generated answers. Record-level citations reduce the burden on Gemini and preserve attribution while removing per-claim quotation checks. An existing ID confirms that a record exists. Whether the record supports the answer remains a semantic judgment for human-reviewed evaluation.
 
 These changes are internal to model response handling. Public REST responses, diagnostic reason codes, provider limits and permanent accounting reservations follow the existing contract. Mocked SDK tests inspect the serialized schema. Live Gemini acceptance of the new schema remains unverified.
+
+## M7 evaluation accounting
+
+The one-time evaluation policy admits up to 100 new paid inference attempts.
+Each permanently reserves 20,000 micro-USD, including failed, cancelled and
+timed-out attempts. The evaluation ceiling is 2,000,000 micro-USD. Historical
+synthetic and paid reservations remain recorded at their original amounts.
+The legacy budget row retains its pre-evaluation call count. The lifetime
+total reported by `inspect-ledger` adds the count of new evaluation attempts.
+The new table records which existing attempt rows belong to the evaluation.
+Each reservation updates that table, the attempt, the credential and the
+pending audit in the same SQLite transaction. Credential expiry and rate limits
+are unchanged, and an evaluation credential can allow up to 100 attempts.
+
+Gemini 3.1 Flash-Lite Standard text costs USD 0.25 per million input tokens
+and USD 1.50 per million output tokens including thinking. At the existing
+observed thresholds, 16,384 input tokens cost 4,096 micro-USD and 1,000 combined
+output and thinking tokens cost 1,500 micro-USD. The combined estimate is
+5,596 micro-USD, below the 20,000 micro-USD operational reservation. The $5
+provider budget and existing billing anomaly stop still apply. Reservations
+track the application allowance. Actual provider charges remain subject to
+provider billing, including any reporting delay or work after a local timeout.
+[Google Standard pricing](https://ai.google.dev/gemini-api/docs/pricing#gemini-3.1-flash-lite)
+[Google billing](https://ai.google.dev/gemini-api/docs/billing)
+
+### Owner migration after release approval
+
+Run only after review, using the existing Compose and operator functions in
+[the M6A runbook](M6A_RELEASE.md). Keep owner output and secrets in protected
+storage. Stop on any failed command or unexpected verification result.
+
+1. Build the reviewed wheel offline with cached build dependencies. For an
+   offline container build, use the locally available reviewed M6B.3 image
+   containing the pinned runtime dependencies. Set `m6b3_image` to that
+   immutable local image reference and `m7_image` to the approved new tag.
+
+   ```bash
+   build_dir=$(mktemp -d)
+   uv build --offline --wheel --out-dir "$build_dir"
+   cat > "$build_dir/Dockerfile" <<'DOCKER'
+   ARG BASE_IMAGE
+   FROM ${BASE_IMAGE}
+   USER root
+   COPY *.whl /tmp/m7/
+   RUN python -m pip install --no-index --no-deps --force-reinstall /tmp/m7/*.whl \
+       && rm -rf /tmp/m7
+   USER 10001:10001
+   DOCKER
+   docker image inspect "$m6b3_image" --format '{{.Id}} {{.Config.User}}'
+   docker build --network none --pull=false --build-arg "BASE_IMAGE=$m6b3_image" -t "$m7_image" "$build_dir"
+   docker run --rm --network none --entrypoint python "$m7_image" -c '
+   from importlib.resources import files
+   import candidate_agent.app
+   assert files("candidate_agent").joinpath("evaluation.sql").is_file()
+   '
+   ```
+
+2. Stop the worker using `aca stop agent`. Confirm the service is stopped.
+   Select the reviewed M7 image in the private Compose image setting, but
+   retain the old M6B.3 runtime configuration for inspection and migration.
+   Run `owner_ops inspect-ledger` and `owner_ops list-tokens`. Match the
+   reported ledger UUID to the privately verified live baseline, record it as
+   `expected_ledger_id`, and record the existing reviewer credential ID as
+   `old_reviewer_id`. Verify five lifetime attempts, one synthetic attempt
+   with 50,000 units, four paid attempts with 2,000,000 micro-USD reserved,
+   an inactive worker and no stop. Confirm that the old reviewer credential
+   has four attempts and zero consumed.
+
+3. Create and verify a protected, WAL-aware SQLite backup using the Python
+   backup command in the [M6A stopped-ledger procedure](M6A_RELEASE.md#inspect-back-up-and-transition-the-stopped-ledger).
+   Keep the resulting filename in `backup_name`.
+
+4. Apply the migration with the old runtime settings still in place.
+
+   ```bash
+   owner_ops transition-evaluation --expected-ledger-id "$expected_ledger_id" \
+     --expected-calls 5 --expected-paid-calls 4
+   ```
+
+   The command acquires the worker file lock and checks the ledger identity,
+   accounting, completed attempt and audit state, and both safety stops in a
+   writer transaction. The schema transition and invalidation of any unused
+   startup authorization commit together. The old schema cannot be used to
+   start or migrate this ledger again.
+
+5. In the private runtime environment set
+   `ACA_GEMINI_RELEASE=paid_candidate_evaluation` and
+   `ACA_FIXED_COST_MICROUSD=20000`. Leave `ACA_GLOBAL_MAX_CALLS=100` and
+   `ACA_GLOBAL_MAX_COST_MICROUSD=5000000` for the historical ledger and provider
+   budget validation. Run `owner_ops inspect-ledger`. Require the same UUID,
+   baseline lifetime and historical totals, and zero evaluation attempts and
+   reservations. Compare the historical rows with the backup before revocation.
+   The unused nonce fields in `paid_release` were deliberately cleared.
+
+   ```bash
+   aca run --rm --no-deps -T --entrypoint python agent -c '
+   import sqlite3, sys
+   from contextlib import closing
+   with closing(sqlite3.connect("file:/app/data/agent.db?mode=ro", uri=True)) as db:
+       db.execute("ATTACH DATABASE ? AS old", ("file:/app/data/" + sys.argv[1] + "?mode=ro",))
+       for table in ("attempts", "paid_attempts", "budget", "credentials", "paid_credentials", "question_audit"):
+           for left, right in (("main", "old"), ("old", "main")):
+               assert db.execute(f"SELECT * FROM {left}.{table} EXCEPT SELECT * FROM {right}.{table}").fetchone() is None, table
+       assert db.execute("SELECT count(*) FROM evaluation_attempts").fetchone() == (0,)
+       print("historical rows preserved")
+   ' "$backup_name"
+   ```
+
+6. Revoke the old reviewer credential. Verify revocation using the protected
+   output from `owner_ops list-tokens`.
+
+   ```bash
+   owner_ops revoke-token --id "$old_reviewer_id"
+   owner_ops list-tokens
+   ```
+
+7. With the new configuration, attest the existing provider billing controls
+   and issue a fresh single-use startup authorization, then restart explicitly.
+
+   ```bash
+   sudo rm -f /opt/ai-candidate-agent/data/paid-startup
+   owner_ops authorize-paid-start --active-paid-billing --prepaid-usd-5 \
+     --automatic-reload-disabled --project-cap-usd-5 --output /app/data/paid-startup
+   aca up -d --no-build --pull never agent
+   aca ps
+   ```
+
+8. Create the seven-day credential and verify its metadata without sending a
+   chat request. Store and transfer the secret through the approved protected
+   channel.
+
+   ```bash
+   umask 077
+   owner_ops create-token --valid-days 7 --max-calls 100 > reviewer-token.json
+   owner_ops list-tokens
+   ```
+
+9. Check health, authenticated access and the ledger without paid inference.
+   Supply the bearer header via standard input so the token stays out of
+   command arguments. Require 100 remaining attempts, zero evaluation
+   consumption and an active worker.
+
+   ```bash
+   host=ai-candidate-agent.kamilpietka.dev
+   curl --disable -fsS --max-time 15 "https://$host/v1/health"
+   jq -er '"header = \"Authorization: Bearer " + .token + "\""' reviewer-token.json |
+     curl --disable --config - -fsS --max-time 15 "https://$host/v1/access"
+   owner_ops inspect-ledger
+   ```
+
+If rollout fails, stop the worker and keep the migrated ledger, sidecars and
+stop marker. Use only a compatible reviewed image for any later restart.
+Restoring a stale backup would invalidate reservations and revocations.

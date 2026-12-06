@@ -67,6 +67,10 @@ def main(argv: list[str] | None = None) -> int:
     transition = commands.add_parser("transition-paid")
     transition.add_argument("--expected-calls", type=int, required=True)
     transition.add_argument("--expected-synthetic-units", type=int, required=True)
+    evaluation = commands.add_parser("transition-evaluation")
+    evaluation.add_argument("--expected-ledger-id", required=True)
+    evaluation.add_argument("--expected-calls", type=int, required=True)
+    evaluation.add_argument("--expected-paid-calls", type=int, required=True)
     authorize = commands.add_parser("authorize-paid-start")
     authorize.add_argument("--active-paid-billing", action="store_true", required=True)
     authorize.add_argument("--prepaid-usd-5", action="store_true", required=True)
@@ -101,8 +105,17 @@ def main(argv: list[str] | None = None) -> int:
             return 0
         if args.command == "inspect-ledger" and args.legacy:
             settings = _legacy_settings(settings)
+        if args.command == "transition-evaluation" and (
+            not settings.paid_release or settings.evaluation_release
+        ):
+            raise ControlError("invalid_transition_mode")
         storage = Storage(settings)
-        if args.command == "inspect-ledger":
+        if args.command == "transition-evaluation":
+            storage.transition_to_evaluation(
+                expected_ledger_id=args.expected_ledger_id, expected_calls=args.expected_calls,
+                expected_paid_calls=args.expected_paid_calls,
+            )
+        elif args.command == "inspect-ledger":
             print(json.dumps(storage.accounting_summary()))
         elif args.command == "authorize-paid-start":
             fd = os.open(args.output, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)

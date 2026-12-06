@@ -30,4 +30,4 @@ testpaths = ["tests"]
 pythonpath = ["src"]
 
 [tool.setuptools.package-data]
-candidate_agent = ["schema.sql", "paid.sql", "templates/index.html", "static/styles.css", "static/chat.js"]
+candidate_agent = ["schema.sql", "paid.sql", "evaluation.sql", "templates/index.html", "static/styles.css", "static/chat.js"]

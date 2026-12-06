@@ -21,6 +21,7 @@ from uuid import UUID, uuid4
 
 from .config import (
     DEMO_QUESTION, DEMO_RESERVATION_UNITS, PAID_BUDGET_MICROUSD,
+    EVALUATION_BUDGET_MICROUSD, EVALUATION_MAX_ATTEMPTS, EVALUATION_RESERVATION_MICROUSD,
     PAID_MAX_ATTEMPTS, PAID_RESERVATION_MICROUSD, Settings, revalidate_settings,
 )
 from .models import PrivacyRefusal
@@ -366,7 +367,7 @@ class Storage:
             self._check_schema(db)
             budget = self._check_accounting(db)
             self.fixed_cost_microusd = (
-                PAID_RESERVATION_MICROUSD if settings.paid_release else budget["fixed_cost_microusd"]
+                settings.paid_policy[1] if settings.paid_release else budget["fixed_cost_microusd"]
             )
 
     def _check_schema(self, db: sqlite3.Connection) -> None:
@@ -374,6 +375,8 @@ class Storage:
             expected.executescript(_schema())
             if self.settings.paid_release:
                 expected.executescript(files("candidate_agent").joinpath("paid.sql").read_text())
+            if self.settings.evaluation_release:
+                expected.executescript(files("candidate_agent").joinpath("evaluation.sql").read_text())
             schema_matches = _schema_objects(db) == _schema_objects(expected)
         if (not schema_matches or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
                 or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
@@ -390,14 +393,49 @@ class Storage:
                     or budget["max_calls"] != 100 or budget["max_cost_microusd"] != PAID_BUDGET_MICROUSD
                     or budget["fixed_cost_microusd"] != DEMO_RESERVATION_UNITS):
                 raise ControlError("unexpected_ledger_totals")
-            # executescript would implicitly commit the active transaction.
-            statement = ""
-            for line in files("candidate_agent").joinpath("paid.sql").read_text().splitlines(keepends=True):
-                statement += line
-                if sqlite3.complete_statement(statement):
-                    db.execute(statement)
-                    statement = ""
+            self._apply_schema(db, "paid.sql")
             db.execute("INSERT INTO paid_release (id, ledger_id) VALUES (1, ?)", (str(uuid4()),))
+
+    @staticmethod
+    def _apply_schema(db: sqlite3.Connection, resource: str) -> None:
+        # executescript would implicitly commit the active transaction.
+        statement = ""
+        for line in files("candidate_agent").joinpath(resource).read_text().splitlines(keepends=True):
+            statement += line
+            if sqlite3.complete_statement(statement):
+                db.execute(statement)
+                statement = ""
+
+    def transition_to_evaluation(self, *, expected_ledger_id: str, expected_calls: int,
+                                 expected_paid_calls: int) -> None:
+        if not self.settings.paid_release or self.settings.evaluation_release:
+            raise ControlError("invalid_transition_mode")
+        try:
+            with self.path.open("rb") as ledger:
+                fcntl.flock(ledger, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                with self._transaction("transition_evaluation") as db:
+                    self._check_schema(db)
+                    state = self._startup_state(db)
+                    calls = db.execute("SELECT calls_used FROM budget WHERE id=1").fetchone()[0]
+                    paid_calls, _ = self._paid_totals(db)
+                    if (state["ledger_id"] != expected_ledger_id or calls != expected_calls
+                            or paid_calls != expected_paid_calls):
+                        raise ControlError("unexpected_ledger_totals")
+                    if (db.execute("SELECT 1 FROM attempts WHERE outcome='pending'").fetchone()
+                            or db.execute("SELECT 1 FROM question_audit WHERE status='pending'").fetchone()):
+                        raise ControlError("pending_evaluation_history")
+                    if db.execute(
+                        "SELECT 1 FROM attempts a LEFT JOIN question_audit q "
+                        "ON q.request_id=a.request_id AND q.credential_id=a.credential_id "
+                        "WHERE q.completed_at_ms IS NULL "
+                        "OR (a.outcome='success' AND q.status='error') "
+                        "OR (a.outcome!='success' AND q.status!='error') LIMIT 1"
+                    ).fetchone():
+                        raise ControlError("inconsistent_evaluation_audit")
+                    self._apply_schema(db, "evaluation.sql")
+                    db.execute("UPDATE paid_release SET startup_digest=NULL, startup_expires_ms=NULL WHERE id=1")
+        except OSError:
+            raise ControlError("paid_startup_blocked") from None
 
     def _paid_totals(self, db: sqlite3.Connection) -> tuple[int, int]:
         count, reserved, mismatched = db.execute(
@@ -412,6 +450,18 @@ class Storage:
             raise sqlite3.DatabaseError
         return count, reserved
 
+    def _evaluation_totals(self, db: sqlite3.Connection) -> tuple[int, int]:
+        count, reserved, mismatched = db.execute(
+            "SELECT count(*), coalesce(sum(a.reserved_microusd), 0), "
+            "count(*) FILTER (WHERE a.id IS NULL OR a.reserved_microusd != ? OR c.credential_id IS NULL) "
+            "FROM evaluation_attempts e LEFT JOIN attempts a ON a.id=e.attempt_id "
+            "LEFT JOIN paid_credentials c ON c.credential_id=a.credential_id",
+            (EVALUATION_RESERVATION_MICROUSD,),
+        ).fetchone()
+        if mismatched or count > EVALUATION_MAX_ATTEMPTS or reserved > EVALUATION_BUDGET_MICROUSD:
+            raise sqlite3.DatabaseError
+        return count, reserved
+
     def _startup_digest(self, ledger_id: str, nonce: str) -> str:
         settings = self.settings
         settings.require_paid_release()
@@ -419,7 +469,7 @@ class Storage:
         binding = {
             "ledger": ledger_id, "release": settings.model_dump(mode="json"),
             "device": identity.st_dev, "inode": identity.st_ino,
-            "paid_policy": [PAID_MAX_ATTEMPTS, PAID_RESERVATION_MICROUSD, PAID_BUDGET_MICROUSD],
+            "paid_policy": settings.paid_policy,
             "provider_key_digest": sha256(settings.provider_api_key.get_secret_value().encode()).hexdigest(),
             "nonce": nonce,
         }
@@ -484,13 +534,22 @@ class Storage:
             paid_count, paid_reserved = self._paid_totals(db) if self.settings.paid_release else (0, 0)
             release = db.execute("SELECT ledger_id, worker_active FROM paid_release WHERE id=1").fetchone() \
                 if self.settings.paid_release else None
-            return {
+            summary = {
                 "lifetime_attempts": budget["calls_used"], "synthetic_attempts": budget["calls_used"] - paid_count,
                 "synthetic_units": budget["committed_microusd"], "paid_attempts": paid_count,
                 "paid_reserved_microusd": paid_reserved, "stopped": bool(budget["stopped"]) or _billing_stop_active(self.path),
                 "ledger_id": release["ledger_id"] if release else None,
                 "worker_active": bool(release["worker_active"]) if release else False,
             }
+            if self.settings.evaluation_release:
+                count, reserved = self._evaluation_totals(db)
+                summary.update(
+                    lifetime_attempts=budget["calls_used"] + count,
+                    historical_paid_attempts=paid_count, historical_paid_reserved_microusd=paid_reserved,
+                    paid_attempts=paid_count + count, paid_reserved_microusd=paid_reserved + reserved,
+                    evaluation_attempts=count, evaluation_reserved_microusd=reserved,
+                )
+            return summary
 
     @classmethod
     def initialize(cls, settings: Settings) -> None:
@@ -584,6 +643,11 @@ class Storage:
                     or db.execute("SELECT id FROM paid_release WHERE id=1").fetchone() is None):
                 raise sqlite3.DatabaseError
             historical_filter = " WHERE id NOT IN (SELECT attempt_id FROM paid_attempts)"
+            if self.settings.evaluation_release:
+                self._evaluation_totals(db)
+                historical_filter += " AND id NOT IN (SELECT attempt_id FROM evaluation_attempts)"
+            elif db.execute("SELECT 1 FROM sqlite_schema WHERE name='evaluation_attempts'").fetchone():
+                raise sqlite3.DatabaseError
         elif db.execute("SELECT 1 FROM sqlite_schema WHERE name='paid_release'").fetchone() is not None:
             raise sqlite3.DatabaseError
         totals = db.execute(
@@ -615,7 +679,7 @@ class Storage:
                      max_calls: int | None = None) -> IssuedCredential:
         days = self.settings.token_valid_days if valid_days is None else valid_days
         limit = self.settings.default_token_calls if max_calls is None else max_calls
-        maximum = 50 if self.settings.paid_release else self.settings.global_max_calls
+        maximum = self.settings.credential_ceiling
         if not 1 <= days <= 7 or not 0 <= limit <= maximum:
             raise ControlError("invalid_token_options")
         token = generate_token()
@@ -662,7 +726,7 @@ class Storage:
         if row["scope"] != "chat":
             raise ControlError("insufficient_scope")
         if self.settings.paid_release and (
-            row["max_queries"] > 50 or db.execute(
+            row["max_queries"] > self.settings.credential_ceiling or db.execute(
                 "SELECT 1 FROM paid_credentials WHERE credential_id=?", (row["id"],),
             ).fetchone() is None
         ):
@@ -749,19 +813,21 @@ class Storage:
                 now = self.clock()
                 credential = self._authenticate(db, token, now)
                 budget = self._check_accounting(db)
-                cost = PAID_RESERVATION_MICROUSD if self.settings.paid_release else budget["fixed_cost_microusd"]
+                cost = self.settings.paid_policy[1] if self.settings.paid_release else budget["fixed_cost_microusd"]
                 if budget["stopped"] or _billing_stop_active(self.path):
                     raise ControlError("service_unavailable")
-                if (credential.remaining_queries <= 0
-                        or (self.settings.paid_release and credential.queries_used >= 50)):
+                if credential.remaining_queries <= 0:
                     raise ControlError("credential_quota_exhausted")
-                if budget["calls_used"] >= budget["max_calls"]:
+                if not self.settings.evaluation_release and budget["calls_used"] >= budget["max_calls"]:
                     raise ControlError("global_call_limit")
                 if self.settings.paid_release:
-                    paid_count, paid_reserved = self._paid_totals(db)
-                    if paid_count >= PAID_MAX_ATTEMPTS:
+                    max_calls, _, max_cost = self.settings.paid_policy
+                    paid_count, paid_reserved = (
+                        self._evaluation_totals(db) if self.settings.evaluation_release else self._paid_totals(db)
+                    )
+                    if paid_count >= max_calls:
                         raise ControlError("global_call_limit")
-                    if paid_reserved + cost > PAID_BUDGET_MICROUSD:
+                    if paid_reserved + cost > max_cost:
                         raise ControlError("cost_limit")
                 elif budget["committed_microusd"] + cost > budget["max_cost_microusd"]:
                     raise ControlError("cost_limit")
@@ -778,12 +844,15 @@ class Storage:
                 )
                 db.execute("UPDATE credentials SET queries_used=queries_used+1 WHERE id=?",
                            (credential.id,))
-                if self.settings.paid_release:
+                if self.settings.evaluation_release:
+                    db.execute("INSERT INTO evaluation_attempts (attempt_id) VALUES (?)", (reservation.id,))
+                elif self.settings.paid_release:
                     db.execute("INSERT INTO paid_attempts (attempt_id, reserved_microusd) VALUES (?, ?)",
                                (reservation.id, cost))
-                db.execute("UPDATE budget SET calls_used=calls_used+1, "
-                           "committed_microusd=committed_microusd+? WHERE id=1",
-                           (0 if self.settings.paid_release else cost,))
+                if not self.settings.evaluation_release:
+                    db.execute("UPDATE budget SET calls_used=calls_used+1, "
+                               "committed_microusd=committed_microusd+? WHERE id=1",
+                               (0 if self.settings.paid_release else cost,))
         except ControlError as exc:
             emit_control_event("reservation", started_ns=started, outcome=exc.code,
                                request_id=request_id, credential_id=credential.id if credential else None)
@@ -804,10 +873,10 @@ class Storage:
         self.check_paid_worker()
         with self._transaction("dispatch", request_id=reservation.request_id) as db:
             self._check_accounting(db)
-            if self.settings.paid_release and db.execute(
-                "SELECT 1 FROM paid_attempts WHERE attempt_id=?", (reservation.id,)
-            ).fetchone() is None:
-                return False
+            if self.settings.paid_release:
+                table = "evaluation_attempts" if self.settings.evaluation_release else "paid_attempts"
+                if db.execute(f"SELECT 1 FROM {table} WHERE attempt_id=?", (reservation.id,)).fetchone() is None:
+                    return False
             return db.execute(
                 "UPDATE attempts SET elapsed_ms=? "
                 "WHERE id=? AND request_id=? AND credential_id=? AND reserved_microusd=? "

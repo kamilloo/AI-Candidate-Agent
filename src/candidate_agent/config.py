@@ -15,6 +15,9 @@ DEMO_OUTPUT_TOKEN_LIMIT = 1_000
 PAID_RESERVATION_MICROUSD = 500_000
 PAID_BUDGET_MICROUSD = 5_000_000
 PAID_MAX_ATTEMPTS = 8
+EVALUATION_RESERVATION_MICROUSD = 20_000
+EVALUATION_BUDGET_MICROUSD = 2_000_000
+EVALUATION_MAX_ATTEMPTS = 100
 PAID_HOST = "ai-candidate-agent.kamilpietka.dev"
 
 
@@ -31,7 +34,7 @@ class Settings(BaseSettings):
     environment: Literal["development", "test", "production"] = "development"
     provider: Literal["fake", "gemini"] = "fake"
     paid_calls_enabled: bool = False
-    gemini_release: Literal["disabled", "paid_candidate_standard"] = "disabled"
+    gemini_release: Literal["disabled", "paid_candidate_standard", "paid_candidate_evaluation"] = "disabled"
     gemini_free_tier_confirmed: bool = False
     gemini_synthetic_accounting_approved: bool = False
     gemini_profile: Literal["synthetic", "candidate"] = "synthetic"
@@ -76,7 +79,21 @@ class Settings(BaseSettings):
 
     @property
     def paid_release(self) -> bool:
-        return self.gemini_release == "paid_candidate_standard"
+        return self.gemini_release in ("paid_candidate_standard", "paid_candidate_evaluation")
+
+    @property
+    def evaluation_release(self) -> bool:
+        return self.gemini_release == "paid_candidate_evaluation"
+
+    @property
+    def paid_policy(self) -> tuple[int, int, int]:
+        if self.evaluation_release:
+            return EVALUATION_MAX_ATTEMPTS, EVALUATION_RESERVATION_MICROUSD, EVALUATION_BUDGET_MICROUSD
+        return PAID_MAX_ATTEMPTS, PAID_RESERVATION_MICROUSD, PAID_BUDGET_MICROUSD
+
+    @property
+    def credential_ceiling(self) -> int:
+        return 50 if self.paid_release and not self.evaluation_release else self.global_max_calls
 
     def require_paid_release(self) -> None:
         key = self.provider_api_key
@@ -87,9 +104,9 @@ class Settings(BaseSettings):
                 or self.model != GEMINI_MODEL or not isinstance(key, SecretStr)
                 or not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", key.get_secret_value())
                 or self.profile_path.name == "candidate.example.yaml"
-                or self.fixed_cost_microusd != PAID_RESERVATION_MICROUSD
+                or self.fixed_cost_microusd != self.paid_policy[1]
                 or self.global_max_cost_microusd != PAID_BUDGET_MICROUSD
-                or self.global_max_calls != 100 or not 1 <= self.default_token_calls <= 50
+                or self.global_max_calls != 100 or not 1 <= self.default_token_calls <= self.credential_ceiling
                 or self.max_billable_input_tokens != DEMO_INPUT_TOKEN_LIMIT
                 or self.max_billable_output_tokens != DEMO_OUTPUT_TOKEN_LIMIT
                 or not isinstance(self.caddy_peer_ip, IPv4Address)
