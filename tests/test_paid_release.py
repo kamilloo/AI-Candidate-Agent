@@ -182,10 +182,16 @@ def paid_client(paid, nonce, peer=PEER, host=PAID_HOST):
                       client=(peer, 1234), base_url=f"https://{host}")
 
 
-def test_paid_app_ingress_and_reservation_before_mock_network(paid, legacy, monkeypatch):
+@pytest.mark.parametrize(("invalid_answer", "expected_status"), [(False, 200), (True, 502)])
+def test_paid_app_ingress_and_reservation_before_mock_network(
+    paid, legacy, monkeypatch, invalid_answer, expected_status,
+):
     calls = []
-    result = envelope()
-    result.pop("usageMetadata")
+    if invalid_answer:
+        result = envelope(text='{"status":"answered","answer":"Przykładowa odpowiedź.","evidence_ids":[]}')
+    else:
+        result = envelope()
+        result.pop("usageMetadata")
     class Network(httpx.AsyncBaseTransport):
         def __init__(self, **kwargs):
             assert kwargs == {"verify": True, "trust_env": False, "retries": 0}
@@ -215,10 +221,15 @@ def test_paid_app_ingress_and_reservation_before_mock_network(paid, legacy, monk
         assert refusal.json()["status"] == "privacy_restricted"
         assert not calls
         reply = client.post("/v1/chat", headers=auth | {"Forwarded": "for=203.0.113.1"}, json=json.loads(QUESTION))
-        assert reply.status_code == 200 and reply.headers["Cache-Control"] == "no-store"
+        assert reply.status_code == expected_status and reply.headers["Cache-Control"] == "no-store"
+        if invalid_answer:
+            assert reply.json()["error"]["code"] == "invalid_provider_response"
+            assert "Przykładowa odpowiedź." not in reply.text
         assert client.post("/v1/chat", headers=auth, json=json.loads(QUESTION)).status_code == 429
         assert len(calls) == 1
-    assert paid.accounting_summary()["paid_reserved_microusd"] == 500_000
+    summary = paid.accounting_summary()
+    assert summary["paid_attempts"] == 1 and summary["paid_reserved_microusd"] == 500_000
+    assert not summary["stopped"]
     with pytest.raises(ConfigurationError):
         with TestClient(create_app(settings=paid.settings)):
             pytest.fail("Unattended startup accepted")

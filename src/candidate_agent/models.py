@@ -103,24 +103,21 @@ class KnowledgeProfile(BaseModel):
 AnswerStatus = Literal["answered", "partially_answered", "unknown", "out_of_scope"]
 
 
-class ModelClaim(BaseModel):
-    model_config = _PROFILE_CONFIG
-
-    text: Annotated[str, StringConstraints(min_length=1, max_length=240)] = Field(repr=False)
-    evidence_id: Annotated[str, StringConstraints(min_length=1, max_length=32)]
-    quote: Annotated[str, StringConstraints(min_length=1, max_length=200)] = Field(repr=False)
-
-
-class ModelAnswer(BaseModel):
+class ModelResponse(BaseModel):
     model_config = ConfigDict(strict=True, extra="forbid", hide_input_in_errors=True)
 
     status: AnswerStatus
-    claims: Annotated[list[ModelClaim], Field(max_length=3, repr=False)]
+    answer: Annotated[str, StringConstraints(max_length=720)] = Field(repr=False)
+    evidence_ids: Annotated[
+        list[Annotated[str, StringConstraints(min_length=1, max_length=32)]],
+        Field(max_length=3, repr=False),
+    ]
 
     @model_validator(mode="after")
-    def check_claims(self) -> "ModelAnswer":
-        if bool(self.claims) != (self.status in ("answered", "partially_answered")):
-            raise ValueError("Invalid status and claim combination")
+    def check_answer(self) -> "ModelResponse":
+        substantive = self.status in ("answered", "partially_answered")
+        if bool(self.evidence_ids) != substantive or (substantive and not self.answer.strip()):
+            raise ValueError("Invalid status, answer and evidence combination")
         return self
 
 

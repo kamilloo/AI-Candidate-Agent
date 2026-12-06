@@ -13,9 +13,9 @@ from candidate_agent.config import Settings
 
 def test_fake_provider_is_deterministic_and_does_not_keep_prompt(fake_provider):
     first = asyncio.run(fake_provider.generate("synthetic-test-question"))
-    first["claims"].append("mutation")
+    first["evidence_ids"].append("mutation")
     second = asyncio.run(fake_provider.generate("another-question"))
-    assert second == {"status": "unknown", "claims": []}
+    assert second == {"status": "unknown", "answer": "", "evidence_ids": []}
     assert fake_provider.calls == 2
     assert "synthetic-test-question" not in repr(fake_provider)
 
