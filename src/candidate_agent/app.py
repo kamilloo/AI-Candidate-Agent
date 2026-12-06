@@ -3,7 +3,6 @@ import asyncio
 import secrets
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime, timedelta
-from decimal import Decimal
 from importlib.resources import files
 from time import monotonic, monotonic_ns
 from typing import Annotated
@@ -18,15 +17,11 @@ from jinja2 import Environment, PackageLoader, select_autoescape
 from starlette.exceptions import HTTPException
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
-from .agent import (
-    GEMINI_MODEL, MAX_GENERATED_TOKENS, MAX_MODEL_JSON_BYTES, MAX_PROVIDER_BODY_BYTES,
-    MAX_REQUEST_BYTES, CandidateAgent, FakeProvider, GeminiProvider, Provider, load_profile,
-    prompt_estimate_limit_bytes,
-)
-from .config import DEMO_QUESTION, ConfigurationError, Settings, load_settings, revalidate_settings
+from .agent import CandidateAgent, FakeProvider, GeminiProvider, Provider, load_profile
+from .config import DEMO_QUESTION, PAID_HOST, ConfigurationError, Settings, load_settings, revalidate_settings
 from .models import (
     AccessResponse, ChatQuestion, ChatResponse, ErrorCode, ErrorDetail, ErrorResponse,
-    HealthResponse, ModelAnswer, ModelClaim, PrivacyRefusal, RecoveryAction,
+    HealthResponse, PrivacyRefusal, RecoveryAction,
 )
 from .observability import (
     EventSink, RequestCorrelationMiddleware, configure_logging, emit_control_event, emit_event,
@@ -35,6 +30,7 @@ from .security import ControlError, valid_token_format
 from .storage import WINDOW_MS, DatabaseWorker, Storage
 
 _REPLACE_GUIDANCE = "Poproś o nowy token w dotychczasowej korespondencji rekrutacyjnej."
+_UNAVAILABLE_FOR_CHAT = "Asystent nie może teraz przyjąć kolejnego pytania. Skontaktuj się z opiekunem rekrutacji."
 _ERRORS: dict[ErrorCode, tuple[int, str, RecoveryAction | None]] = {
     "invalid_credential": (401, f"Nieprawidłowy token dostępu. {_REPLACE_GUIDANCE}", "request_new_token"),
     "credential_expired": (401, f"Token dostępu wygasł. {_REPLACE_GUIDANCE}", "request_new_token"),
@@ -46,8 +42,8 @@ _ERRORS: dict[ErrorCode, tuple[int, str, RecoveryAction | None]] = {
     "credential_quota_exhausted": (
         429, f"Wykorzystano limit zapytań dla tego tokena. {_REPLACE_GUIDANCE}", "request_new_token",
     ),
-    "global_call_limit": (429, "Wykorzystano wspólny limit zapytań. Skontaktuj się z opiekunem rekrutacji.", "contact_owner"),
-    "cost_limit": (429, "Wykorzystano wspólny budżet. Skontaktuj się z opiekunem rekrutacji.", "contact_owner"),
+    "global_call_limit": (429, _UNAVAILABLE_FOR_CHAT, "contact_owner"),
+    "cost_limit": (429, _UNAVAILABLE_FOR_CHAT, "contact_owner"),
     "invalid_provider_response": (502, "Nie udało się potwierdzić poprawności odpowiedzi.", None),
     "service_unavailable": (503, "Usługa jest chwilowo niedostępna.", None),
     "request_timeout": (504, "Przekroczono czas obsługi żądania.", None),
@@ -65,43 +61,26 @@ _SWAGGER_CSS_SRI = b"sha384-KX9Rx9vM1AmUNAn07bPAiZhFD4C8jdNgG6f5MRNvR+EfAxs2PmMF
 _BROWSER_MARGIN_SECONDS = 3
 
 
-def _usd(microusd: int) -> str:
-    return format(Decimal(microusd).scaleb(-6).normalize(), "f").replace(".", ",")
-
-
-def _chat_presentation(settings: Settings, synthetic_reservation: int) -> dict[str, int | str | bool]:
-    claim_limits = ModelClaim.model_json_schema()["properties"]
+def _chat_presentation(settings: Settings) -> dict[str, int | str | bool | None]:
+    processing_notice = "Pytania nie są wysyłane do zewnętrznego dostawcy."
+    synthetic_demo = settings.provider == "gemini" and settings.gemini_profile == "synthetic"
+    if settings.provider == "gemini":
+        source = "dane testowe" if synthetic_demo else "zatwierdzone informacje z CV kandydata"
+        provider = "Google Gemini Paid Services" if settings.paid_release else "Google Gemini"
+        processing_notice = (
+            f"Przyjęte pytania i {source} są przekazywane do {provider}. "
+            "Google stosuje własne zasady przetwarzania i przechowywania danych."
+        )
     return {
-        "language": {"pl": "polski"}[settings.language],
         "question_chars": settings.max_question_chars,
-        "body_bytes": settings.max_body_bytes,
-        "deadline_seconds": settings.timeout_seconds,
         "browser_timeout_ms": (settings.timeout_seconds + _BROWSER_MARGIN_SECONDS) * 1000,
-        "browser_margin_seconds": _BROWSER_MARGIN_SECONDS,
         "chat_rate": settings.chat_rate_per_minute,
         "access_rate": settings.access_rate_per_minute,
         "rate_window_seconds": WINDOW_MS // 1000,
-        "token_days": settings.token_valid_days,
-        "default_attempts": settings.default_token_calls,
-        "global_attempts": settings.global_max_calls,
-        "global_usd": _usd(settings.global_max_cost_microusd),
-        "synthetic_reservation_usd": _usd(synthetic_reservation),
         "retention_days": settings.audit_retention_days,
-        "prompt_estimate_bytes": prompt_estimate_limit_bytes(),
-        "sdk_request_bytes": MAX_REQUEST_BYTES,
-        "sdk_response_bytes": MAX_PROVIDER_BODY_BYTES,
-        "model_json_bytes": MAX_MODEL_JSON_BYTES,
-        "claim_count": ModelAnswer.model_json_schema()["properties"]["claims"]["maxItems"],
-        "claim_text_chars": claim_limits["text"]["maxLength"],
-        "evidence_id_chars": claim_limits["evidence_id"]["maxLength"],
-        "quote_chars": claim_limits["quote"]["maxLength"],
-        "sdk_output_tokens": MAX_GENERATED_TOKENS,
-        "future_model": GEMINI_MODEL,
-        "gemini_demo": settings.provider == "gemini",
-        "gemini_candidate": settings.provider == "gemini" and settings.gemini_profile == "candidate",
-        "demo_question": DEMO_QUESTION,
-        "demo_reservation_units": synthetic_reservation,
-        "demo_budget_units": settings.global_max_cost_microusd,
+        "test_mode": not settings.paid_release,
+        "demo_question": DEMO_QUESTION if synthetic_demo else None,
+        "processing_notice": processing_notice,
     }
 
 
@@ -129,7 +108,8 @@ def _responses(*codes: ErrorCode) -> dict:
     for code in codes:
         status, message, _ = _ERRORS[code]
         if status in responses:
-            responses[status]["description"] += f" {message}"
+            if message not in responses[status]["description"]:
+                responses[status]["description"] += f" {message}"
             continue
         headers = {"X-Request-ID": _REQUEST_ID_DOC}
         if status == 401:
@@ -192,6 +172,11 @@ def _local_demo_request(scope: Scope) -> bool:
         and not any(name == b"forwarded" or name.startswith(b"x-forwarded-") for name, _ in headers)
     )
 
+def _paid_ingress_request(scope: Scope, settings: Settings) -> bool:
+    peer = scope.get("client")
+    return bool(peer and peer[0] == str(settings.caddy_peer_ip) and
+                [value for name, value in scope["headers"] if name == b"host"] == [PAID_HOST.encode("ascii")])
+
 
 class HttpBoundary:
     """Apply one deadline to ingestion, endpoint work and ASGI response attempts."""
@@ -206,10 +191,16 @@ class HttpBoundary:
         state = scope["state"]
         application = scope["app"].state
         request_id = state["request_id"]
-        if (not getattr(application, "accepting", False)
-                or (application.settings.provider == "gemini" and not _local_demo_request(scope))):
+        if not getattr(application, "accepting", False):
             await self._send(_error(request_id, "service_unavailable"), state, send, monotonic() + 0.1)
             return
+        settings = application.settings
+        if settings.provider == "gemini":
+            trusted = (_paid_ingress_request(scope, settings) if settings.paid_release
+                       else _local_demo_request(scope))
+            if not trusted:
+                await self._send(_error(request_id, "service_unavailable"), state, send, monotonic() + 0.1)
+                return
 
         deadline = state["request_started"] + application.settings.timeout_seconds
         state["deadline"] = deadline
@@ -315,6 +306,7 @@ class HttpBoundary:
 
 
 def create_app(*, settings: Settings | None = None, provider: Provider | None = None,
+               paid_startup_nonce: str | None = None,
                event_sink: EventSink = emit_event) -> FastAPI:
     """Construct routes without loading runtime settings, the ledger or knowledge."""
 
@@ -323,6 +315,8 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
         configure_logging()
         try:
             effective = load_settings() if settings is None else revalidate_settings(settings)
+            if effective.paid_release != (paid_startup_nonce is not None):
+                raise ConfigurationError("Paid startup authorization is required")
             storage = await asyncio.to_thread(Storage, effective)
             if effective.provider == "gemini":
                 if provider is not None:
@@ -332,18 +326,29 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
             else:
                 backend = FakeProvider() if provider is None else provider
                 profile = await asyncio.to_thread(load_profile, effective.profile_path)
-            worker = DatabaseWorker()
-            agent = CandidateAgent(storage, profile, backend, database_worker=worker)
+            worker = DatabaseWorker(paid=effective.paid_release)
             templates = Environment(
                 loader=PackageLoader("candidate_agent", "templates"),
                 autoescape=select_autoescape(("html",)),
             )
-            index_html = templates.get_template("index.html").render(
-                ui=_chat_presentation(effective, storage.fixed_cost_microusd),
-            )
+            presentation = _chat_presentation(effective)
+            index_html = templates.get_template("index.html").render(ui=presentation)
             static = files("candidate_agent").joinpath("static")
             styles = static.joinpath("styles.css").read_bytes()
             script = static.joinpath("chat.js").read_bytes()
+            app.description = (
+                "Dostęp do czatu i stanu dostępu wymaga tokena Bearer od właściciela. "
+                "Stan dostępu pokazuje termin ważności i liczbę pozostałych prób. "
+                "Odpowiedzi mogą zawierać błędy. Sprawdzaj informacje w podanych źródłach. "
+                f"{presentation['processing_notice']} "
+                f"Aplikacja usuwa zapisy i kontrolowane kopie najpóźniej {effective.audit_retention_days} dni "
+                "po zakończeniu oceny. Nie przesyłaj danych osobowych ani sekretów."
+            )
+            app.openapi_schema = None
+            app.openapi()
+            if effective.paid_release:
+                await asyncio.to_thread(storage.start_paid_worker, paid_startup_nonce)
+            agent = CandidateAgent(storage, profile, backend, database_worker=worker)
         except Exception:
             raise ConfigurationError("Nie można uruchomić usługi w wybranym trybie.") from None
         app.state.settings = effective
@@ -354,7 +359,6 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
         app.state.styles = styles
         app.state.script = script
         app.state.operations = set()
-        app.openapi()
         app.state.accepting = True
         try:
             yield
@@ -376,6 +380,14 @@ def create_app(*, settings: Settings | None = None, provider: Provider | None = 
                         pending_jobs=pending_count,
                     )
                 await worker.close()
+                if effective.paid_release:
+                    if any(not operation.done() for operation in operations):
+                        worker._terminate_paid("http_shutdown_unfinished")
+                    try:
+                        await asyncio.wait_for(asyncio.to_thread(storage.finish_paid_worker), timeout=2)
+                    except Exception:
+                        worker._terminate_paid("paid_shutdown_unconfirmed")
+                        raise
 
     app = FastAPI(title="Asystent rekrutacyjny", version="1.0", debug=False, lifespan=lifespan,
                   docs_url=None, redoc_url=None, swagger_ui_oauth2_redirect_url=None, redirect_slashes=False)

@@ -33,7 +33,7 @@
     const utcExpiry = /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|\+00:00)$/;
     const defaultGuidance = "Skontaktuj się z opiekunem w dotychczasowej korespondencji rekrutacyjnej.";
     const accessRequest = "Dzień dobry, proszę o pomoc w uzyskaniu dostępu do asystenta rekrutacyjnego.";
-    const budgetRequest = "Dzień dobry, proszę o informację o dostępności asystenta po wyczerpaniu wspólnego limitu.";
+    const availabilityRequest = "Dzień dobry, proszę o informację o dostępności asystenta rekrutacyjnego.";
     const statusLabels = {
         answered: "Odpowiedź na podstawie CV",
         partially_answered: "Odpowiedź częściowa",
@@ -50,8 +50,8 @@
         invalid_question: "Pytanie ma nieprawidłowy format lub zawiera niedozwoloną treść.",
         rate_limited: "Limit zapytań został przekroczony.",
         credential_quota_exhausted: "Wykorzystano limit prób tego tokena. Poproś o nowy token.",
-        global_call_limit: "Wykorzystano wspólny limit prób. Nowy token go nie odnawia. Skontaktuj się z opiekunem rekrutacji.",
-        cost_limit: "Wykorzystano wspólny budżet. Nowy token go nie odnawia. Skontaktuj się z opiekunem rekrutacji.",
+        global_call_limit: "Asystent nie może teraz przyjąć kolejnego pytania.",
+        cost_limit: "Asystent nie może teraz przyjąć kolejnego pytania.",
         invalid_provider_response: "Nie udało się potwierdzić poprawności odpowiedzi.",
         service_unavailable: "Usługa jest chwilowo niedostępna.",
         request_timeout: "Przekroczono czas obsługi żądania.",
@@ -59,7 +59,7 @@
     const recoveryActions = {
         request_new_token: "O pomoc lub nowy token poproś w dotychczasowej korespondencji rekrutacyjnej.",
         retry_later: "Spróbuj ponownie samodzielnie po upływie czasu oczekiwania.",
-        contact_owner: "O dostępność zapytaj w dotychczasowej korespondencji. Nowy token nie odnawia wspólnego limitu.",
+        contact_owner: "O dostępność zapytaj w dotychczasowej korespondencji.",
     };
 
     let activeToken = "";
@@ -110,7 +110,7 @@
         button.disabled = !latestId;
         status.textContent = "";
         ui.copyStatus.textContent = "";
-        const message = action === "contact_owner" ? budgetRequest : accessRequest;
+        const message = action === "contact_owner" ? availabilityRequest : accessRequest;
         ui.recovery.value = latestId ? `${message} Identyfikator zgłoszenia: ${latestId}.` : message;
         ui.guidance.textContent = action ? recoveryActions[action] : defaultGuidance;
     }

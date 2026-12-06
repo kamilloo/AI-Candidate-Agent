@@ -1,7 +1,9 @@
 import asyncio
 import hashlib
 import json
+import os
 import sqlite3
+import stat
 from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing
 from threading import Barrier
@@ -416,6 +418,24 @@ def test_stopped_ledger_cannot_be_reinitialized_with_marker(ledger, monkeypatch)
     with pytest.raises(ControlError, match="billing_stopped"):
         Storage.initialize(storage.settings)
     assert not storage.path.exists()
+
+
+def test_marker_retry_syncs_existing_file_after_failed_fsync(ledger, monkeypatch):
+    storage, _ = ledger
+    real_fsync = os.fsync
+    synced = []
+
+    def fail_first_fsync(fd):
+        synced.append(stat.S_ISREG(os.fstat(fd).st_mode))
+        if len(synced) == 1:
+            raise OSError("synthetic fsync failure")
+        real_fsync(fd)
+
+    monkeypatch.setattr(os, "fsync", fail_first_fsync)
+    with pytest.raises(OSError):
+        storage._persist_stop_marker()
+    storage._persist_stop_marker()
+    assert synced == [True, True, False]
 
 
 def test_unsupported_sqlite_refuses_before_creating_database(tmp_path, monkeypatch):

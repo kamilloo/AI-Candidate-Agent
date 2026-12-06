@@ -37,8 +37,7 @@ h3 { font-size: 1.125rem; }
 h4 { font-size: .94rem; }
 p + p { margin-top: .55rem; }
 .intro > p { color: var(--muted); margin-block: .7rem 1.25rem; max-width: 62ch; }
-.mode-notice { display: flex; flex-wrap: wrap; align-items: baseline; gap: .25rem .75rem; color: var(--warning); font-size: .9rem; }
-.mode-notice strong { background: #faedd7; border-radius: .25rem; padding: .18rem .52rem; }
+.test-label { color: var(--warning); background: #faedd7; border-radius: .25rem; padding: .18rem .52rem; font-size: .9rem; }
 
 .privacy-notice {
   margin-block: 1.3rem 1.6rem;
@@ -135,17 +134,12 @@ button:disabled { background: #e7ece8; border-color: #d3ddd6; color: #53665b; }
 .request-id { flex: 1 1 18rem; font: .81rem/1.4 ui-monospace, monospace; }
 #recovery-request { font-size: .9rem; }
 
-.assumptions { margin-top: 1.25rem; }
-.assumptions-body h2 { font-size: 1rem; margin-block: .9rem .35rem; }
-.constraints { margin: .55rem 0 0; display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: .8rem 1.4rem; }
-.constraints > div { padding-top: .55rem; border-top: 1px solid var(--line); }
-.constraints dt { font-weight: 650; }
-.constraints dd { margin: .18rem 0 0; color: var(--muted); font-size: .9rem; }
+.access-limits { margin-top: 1rem; color: var(--muted); font-size: .9rem; }
+.access-limits p { margin-top: .35rem; }
 
 @media (max-width: 48rem) {
   .page { width: calc(100% - 1.75rem); }
   main { padding-block: 1.5rem 2rem; }
   .workspace { grid-template-columns: minmax(0, 1fr); grid-template-rows: auto; grid-template-areas: "access" "chat" "recovery"; gap: 1rem; }
   .chat-panel { min-height: 0; }
-  .constraints { grid-template-columns: minmax(0, 1fr); }
 }

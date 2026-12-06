@@ -37,9 +37,9 @@ def test_polish_template_controls_and_notice_from_another_working_directory(sett
         response = client.get("/")
     assert response.status_code == 200 and 'lang="pl"' in response.text
     for copy in (
-        "Asystent rekrutacyjny", "Tryb testowy", "Rzeczywiste wywołania modelu AI są wyłączone.",
+        "Asystent rekrutacyjny", "Tryb testowy", "Pytania nie są wysyłane do zewnętrznego dostawcy.",
         "Pytania dotyczące prywatnych danych osobowych kandydata są odrzucane przed przekazaniem zapytania do modelu AI.",
-        "rozmowy", "właściciel aplikacji", "Rozliczenia przechowujemy osobno",
+        "rozmowy", "właściciel aplikacji", "Odpowiedzi mogą zawierać błędy.",
         "Pytanie o kandydata", "Ważność do (czas polski)", "Odśwież limit",
         "Identyfikator żądania czatu", "Identyfikator ostatniego żądania dostępu",
         "dotychczasowej korespondencji rekrutacyjnej", "Kopiuj wiadomość", "Dokumentacja API",
@@ -60,7 +60,7 @@ def test_polish_template_controls_and_notice_from_another_working_directory(sett
     assert form.elements["access-form"][1]["method"] == "post"
 
 
-def test_public_assumptions_follow_effective_settings_and_ledger(settings):
+def test_public_limits_follow_effective_settings_and_keep_accounting_private(settings):
     private_settings = settings.model_copy(update={
         "max_question_chars": 117,
         "max_body_bytes": 2048,
@@ -83,22 +83,16 @@ def test_public_assumptions_follow_effective_settings_and_ledger(settings):
         html = client.get("/").text
     for value in (
         'data-question-limit="117"', 'data-timeout-ms="12000"', 'data-rate-window-seconds="60"',
-        "117 znaków Unicode", "2048 B", "9 s po stronie serwera", "4 na 60 s", "Oddzielny limit 2 na 60 s",
-        "5 dni i 19 prób", "31 prób i 3,12 USD", "0,031234 USD w rejestrze testowym",
-        "najpóźniej 4 dni", "Dostawca symulowany w trybie offline", "gemini-3.1-flash-lite",
-        "Produkc", "nie są zweryfikowane", "Wymagania zadania rekrutacyjnego",
-        "Założenia i ograniczenia implementacyjne",
-        f"{api.prompt_estimate_limit_bytes()} B", f"{api.MAX_REQUEST_BYTES} B",
-        f"{api.MAX_PROVIDER_BODY_BYTES} B", f"JSON do {api.MAX_MODEL_JSON_BYTES} B, do 3 twierdzeń",
-        "do 240 znaków", "identyfikator dowodu do 32, cytat do 200",
-        f"{api.MAX_GENERATED_TOKENS} tokenów to ustawienie generowania",
+        "0 / 117 znaków", "w ciągu 60 s", "do 4 pytań i osobno do 2 sprawdzeń",
+        "najpóźniej 4 dni", "Przydzielone próby", "Pozostałe próby",
     ):
         assert value in html
     for private in (
         "private-model-marker-123", "9123", "4556", "5596", "0,005596",
         str(private_settings.database_path), str(private_settings.profile_path),
         "Fikcyjna", "synthetic-cv.pdf", "global_max_cost_microusd", "provider_api_key",
-        "Jesteś asystentem rekrutacyjnym.",
+        "Jesteś asystentem rekrutacyjnym.", "gemini-3.1-flash-lite", "31 prób",
+        "3,12 USD", "2048 B", "0,031234", "Format odpowiedzi modelu",
     ):
         assert private not in html
 
@@ -109,7 +103,7 @@ def test_jinja_autoescaping_remains_enabled(settings, monkeypatch):
 
     def with_untrusted_marker(*args):
         ui = presentation(*args)
-        ui["future_model"] = '<em id="escape-marker">test</em>'
+        ui["processing_notice"] = '<em id="escape-marker">test</em>'
         return ui
 
     monkeypatch.setattr(api, "_chat_presentation", with_untrusted_marker)
@@ -127,6 +121,7 @@ def test_chat_assets_and_csp_are_narrow_and_do_not_create_business_routes(settin
         script = client.get("/static/chat.js")
         swagger = client.get("/docs")
         spec = client.get("/openapi.json").json()
+        assert "Pytania nie są wysyłane do zewnętrznego dostawcy" in spec["info"]["description"]
         for path in ("/static/index.html", "/static/schema.sql", "/static/missing.js", "/admin",
                      "/v1/transcripts", "/v1/config", "/v1/tokens"):
             assert client.get(path).status_code == 404
@@ -161,7 +156,7 @@ def test_chat_assets_and_csp_are_narrow_and_do_not_create_business_routes(settin
 
 
 @pytest.mark.parametrize("configured", [True, False])
-def test_configured_production_bounds_are_never_rendered_as_approved(settings, configured):
+def test_configured_accounting_remains_out_of_reviewer_surfaces(settings, configured):
     active = Settings(
         environment="test", database_path=settings.database_path, profile_path=settings.profile_path,
         fixed_cost_microusd=35_000, max_billable_input_tokens=16384 if configured else None,
@@ -170,5 +165,7 @@ def test_configured_production_bounds_are_never_rendered_as_approved(settings, c
     Storage.initialize(active)
     with TestClient(api.create_app(settings=active)) as client:
         html = client.get("/").text
-    assert "Produkcyjne limity rozliczanych tokenów wejścia i wyjścia oraz koszt rezerwacji nie są zweryfikowane." in html
-    assert "0,035 USD w rejestrze testowym" in html
+        description = client.get("/openapi.json").json()["info"]["description"]
+    for text in (html, description):
+        assert "16384" not in text and "0,035" not in text
+        assert "rezerwacj" not in text.lower() and "rozlicze" not in text.lower()

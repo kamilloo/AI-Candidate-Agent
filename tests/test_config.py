@@ -36,17 +36,21 @@ def test_production_missing_config_rejected():
         Settings(environment="production")
 
 
-def test_production_disabled_even_with_all_proposed_values(tmp_path):
+@pytest.mark.parametrize("release", [
+    {"environment": "production"},
+    {"paid_calls_enabled": True},
+    {"gemini_release": "paid_candidate_standard"},
+])
+def test_paid_release_blocked_even_with_model_limits(tmp_path, release):
     profile = tmp_path / "candidate.yaml"
     database = tmp_path / "agent.db"
     profile.touch()
     database.touch()
-    with pytest.raises(ValidationError, match="disabled through milestone M2B"):
-        Settings(environment="production", provider="gemini", paid_calls_enabled=True,
-                 model="synthetic-test-model", provider_api_key="synthetic-secret",
+    with pytest.raises(ValidationError, match="Paid candidate release requirements are incomplete"):
+        Settings(provider="gemini", model="gemini-3.1-flash-lite", provider_api_key="synthetic-secret",
                  profile_path=profile, database_path=database,
-                 max_billable_input_tokens=100, max_billable_output_tokens=100,
-                 fixed_cost_microusd=100)
+                 max_billable_input_tokens=1_048_576, max_billable_output_tokens=65_536,
+                 fixed_cost_microusd=360_448, **release)
 
 
 def test_env_parsing_and_safe_failure(monkeypatch):

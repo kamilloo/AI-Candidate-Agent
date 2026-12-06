@@ -1,5 +1,10 @@
 # Local development
 
+The M6A owner-approved operational reservation policy supersedes the earlier
+paid billing gate for this release. Historical milestone notes below describe
+the behavior at the time. See [the M6A release runbook](M6A_RELEASE.md) for
+the active policy, paid startup requirements and deployment steps.
+
 ## M0 baseline and M1 scope
 
 M0 was approved and merged through PR #1 at `065ce80067a0df2e283f987876e0a812ad4e36f3`. Dependency installation, `pip check`, package build and offline smoke verification passed during that review. The M0 suite was rerun from a local export of that commit, with 29 passed and zero skipped.

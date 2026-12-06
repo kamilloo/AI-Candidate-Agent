@@ -1,0 +1,12 @@
+**
+!Dockerfile
+!pyproject.toml
+!src/
+!src/candidate_agent/
+!src/candidate_agent/*.py
+!src/candidate_agent/*.sql
+!src/candidate_agent/static/
+!src/candidate_agent/static/chat.js
+!src/candidate_agent/static/styles.css
+!src/candidate_agent/templates/
+!src/candidate_agent/templates/index.html
