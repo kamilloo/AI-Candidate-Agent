@@ -331,7 +331,10 @@ def test_link_and_prohibited_output_validation(settings, fake_provider, answer_t
     with TestClient(api.create_app(settings=settings, provider=fake_provider)) as client:
         response = client.post("/v1/chat", headers=auth, json={"message": "Gdzie kandydat pracował?"})
         if status == 502:
-            error(response, status, "invalid_provider_response")
+            assert error(response, status, "invalid_provider_response") == {
+                "code": "invalid_provider_response",
+                "message": "Nie udało się potwierdzić poprawności odpowiedzi.",
+            }
             assert answer_text not in response.text
             assert sql(storage, "SELECT answer FROM question_audit") == [(None,)]
         else:

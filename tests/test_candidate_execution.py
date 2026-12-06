@@ -620,6 +620,8 @@ def test_contradictory_usage_quarantines_ledger_and_keeps_billing_evidence(
     assert calls == 1
     assert usage(storage) == (1, 5596)
     logs = capsys.readouterr().out
+    assert "provider_response_rejected" in logs
+    assert "rejection_reason=provider_usage" in logs or '"rejection_reason": "provider_usage"' in logs
     assert "provider_usage_anomaly" in logs
     assert "reported_output_tokens=1" in logs or '"reported_output_tokens": 1' in logs
     assert f"reported_total_tokens={total}" in logs or f'"reported_total_tokens": {total}' in logs
