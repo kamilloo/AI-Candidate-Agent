@@ -450,3 +450,11 @@ When validation rejects a response, the `provider_response_rejected` operational
 ## M6B.2 employer name validation
 
 The output validator allows the exact plain-text employer name `companyhouse.de` with ordinary sentence punctuation when the cited evidence text contains the name. Trusted source labels may contain the name independently. Other domain-like names and link forms continue through the existing output controls. Exact quotation matching and the existing diagnostic codes still apply.
+
+## M6B.3 Gemini response contract
+
+Gemini now returns a strict JSON object with `status`, `answer` (up to 720 characters), and `evidence_ids` (up to three IDs of 1–32 characters each). This supersedes the earlier internal `status` and `claims` contract, which required `text`, `evidence_id`, and an exact `quote` for each claim. The four model statuses are unchanged. Answered and partially answered require nonblank text and cited IDs. Unknown and out-of-scope require an empty ID list and use fixed Polish responses. Partial answers still append the fixed unknown sentence.
+
+The server resolves IDs against the approved profile and returns trusted source labels in first-citation order. It screens generated and assembled answers against the combined text of the cited records and checks labels separately. The M6B.2 plain employer-name allowance still requires supporting cited text for generated answers. Record-level citations reduce the burden on Gemini and preserve attribution while removing per-claim quotation checks. An existing ID confirms that a record exists. Whether the record supports the answer remains a semantic judgment for human-reviewed evaluation.
+
+These changes are internal to model response handling. Public REST responses, diagnostic reason codes, provider limits and permanent accounting reservations follow the existing contract. Mocked SDK tests inspect the serialized schema. Live Gemini acceptance of the new schema remains unverified.

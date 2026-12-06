@@ -236,17 +236,15 @@ def test_validation_precedence_and_exact_rate_wait(settings, fake_provider):
     assert fake_provider.calls == 0 and usage(storage) == (0, 0)
 
 
-@pytest.mark.parametrize(("status", "text", "quote", "expected"), [
-    ("answered", SUMMARY, "tworzy przykładowe aplikacje", SUMMARY),
-    ("partially_answered", SUMMARY, "tworzy przykładowe aplikacje", f"{SUMMARY}\n{UNKNOWN}"),
-    ("unknown", None, None, UNKNOWN),
-    ("out_of_scope", None, None, OUT_OF_SCOPE),
+@pytest.mark.parametrize(("status", "text", "expected"), [
+    ("answered", SUMMARY, SUMMARY),
+    ("partially_answered", SUMMARY, f"{SUMMARY}\n{UNKNOWN}"),
+    ("unknown", "", UNKNOWN),
+    ("out_of_scope", "", OUT_OF_SCOPE),
 ])
-def test_chat_contract_and_audit_correlation(settings, fake_provider, status, text, quote, expected):
+def test_chat_contract_and_audit_correlation(settings, fake_provider, status, text, expected):
     storage, _, auth = ledger(settings)
-    fake_provider.response = {"status": status, "claims": [] if text is None else [{
-        "text": text, "evidence_id": "SUM-001", "quote": quote,
-    }]}
+    fake_provider.response = {"status": status, "answer": text, "evidence_ids": ["SUM-001"] if text else []}
     with TestClient(api.create_app(settings=settings, provider=fake_provider)) as client:
         response = client.post("/v1/chat", headers={**auth, "X-Request-ID": "client-chosen"}, json=QUESTION)
         assert response.status_code == 200
@@ -254,7 +252,7 @@ def test_chat_contract_and_audit_correlation(settings, fake_provider, status, te
         UUID(request_id)
         assert response.json() == {
             "request_id": request_id, "status": status, "answer": expected,
-            "evidence": [] if text is None else [{"id": "SUM-001", "source": "Syntetyczne CV — profil, s. 1"}],
+            "evidence": [] if not text else [{"id": "SUM-001", "source": "Syntetyczne CV — profil, s. 1"}],
         }
     assert sql(storage, "SELECT request_id,status,answer FROM question_audit") == [(request_id, status, expected)]
     assert sql(storage, "SELECT request_id FROM attempts") == [(request_id,)]
@@ -325,9 +323,7 @@ def test_exhausted_provider_allowance_still_permits_privacy_refusal(
 ])
 def test_link_and_prohibited_output_validation(settings, fake_provider, answer_text, identifier, status):
     storage, _, auth = ledger(settings)
-    fake_provider.response = {"status": "answered", "claims": [{
-        "text": answer_text, "evidence_id": identifier, "quote": LINK,
-    }]}
+    fake_provider.response = {"status": "answered", "answer": answer_text, "evidence_ids": [identifier]}
     with TestClient(api.create_app(settings=settings, provider=fake_provider)) as client:
         response = client.post("/v1/chat", headers=auth, json={"message": "Gdzie kandydat pracował?"})
         if status == 502:
@@ -802,7 +798,7 @@ def test_billing_stop_cancels_active_provider_and_blocks_stale_check(settings, m
                 if calls == 1:
                     entered.set()
                     await release_violation.wait()
-                    return ProviderOutput('{"status":"unknown","claims":[]}', {"promptTokenCount": 300_000})
+                    return ProviderOutput('{"status":"unknown","answer":"","evidence_ids":[]}', {"promptTokenCount": 300_000})
                 try:
                     await asyncio.sleep(10)
                 finally:
@@ -1045,7 +1041,7 @@ def test_queued_violation_persists_after_http_waiter_is_gone(settings, waiter):
         async def generate(self, prompt):
             nonlocal calls
             calls += 1
-            return ProviderOutput('{"status":"unknown","claims":[]}', {"promptTokenCount": 300_000})
+            return ProviderOutput('{"status":"unknown","answer":"","evidence_ids":[]}', {"promptTokenCount": 300_000})
 
     def occupy_lane(_reservation):
         started.set()
@@ -1221,8 +1217,8 @@ def test_lifespan_reports_blocked_audit_and_critical_stop_without_cancelling_the
     class Provider:
         async def generate(self, prompt):
             if audit_started.is_set():
-                return ProviderOutput('{"status":"unknown","claims":[]}', {"promptTokenCount": 300_000})
-            return ProviderOutput('{"status":"unknown","claims":[]}')
+                return ProviderOutput('{"status":"unknown","answer":"","evidence_ids":[]}', {"promptTokenCount": 300_000})
+            return ProviderOutput('{"status":"unknown","answer":"","evidence_ids":[]}')
 
     async def verify():
         app = api.create_app(settings=settings, provider=Provider())
@@ -1279,7 +1275,7 @@ def test_critical_stop_failure_reports_durability_and_keeps_latch(settings, monk
 
     class Provider:
         async def generate(self, prompt):
-            return ProviderOutput('{"status":"unknown","claims":[]}', {"promptTokenCount": 300_000})
+            return ProviderOutput('{"status":"unknown","answer":"","evidence_ids":[]}', {"promptTokenCount": 300_000})
 
     app = api.create_app(settings=settings, provider=Provider())
     with TestClient(app) as client:

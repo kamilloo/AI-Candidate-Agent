@@ -162,7 +162,7 @@ def test_candidate_mode_uses_approved_evidence_and_keeps_original_ledger(
     ledger = Storage(synthetic)
     headers = {"Authorization": f"Bearer {ledger.create_token().token}"}
     requests = []
-    quote = agent.load_approved_profile(path).lookup("SUM-001").text
+    answer_text = agent.load_approved_profile(path).lookup("SUM-001").text
 
     class Network(httpx.AsyncBaseTransport):
         def __init__(self, **options):
@@ -178,7 +178,7 @@ def test_candidate_mode_uses_approved_evidence_and_keeps_original_ledger(
             else:
                 body = envelope(text=json.dumps({
                     "status": "answered",
-                    "claims": [{"text": quote, "quote": quote, "evidence_id": "SUM-001"}],
+                    "answer": answer_text, "evidence_ids": ["SUM-001"],
                 }))
             return httpx.Response(200, stream=Chunks([json.dumps(body).encode()]))
 
@@ -191,7 +191,7 @@ def test_candidate_mode_uses_approved_evidence_and_keeps_original_ledger(
         assert "Tryb testowy" in page and "zatwierdzone informacje z CV kandydata" in page
         assert "przekazywane do Google Gemini" in page and "Paid Services" not in page
         assert page.count("Zapytaj o doświadczenie") == 1
-        assert quote not in page and DEMO_QUESTION not in page
+        assert answer_text not in page and DEMO_QUESTION not in page
         refusal = client.post("/v1/chat", headers=headers, json={"message": "Jaki jest prywatny adres kandydata?"})
         assert refusal.json()["status"] == "privacy_restricted"
         assert client.post("/v1/chat", headers=headers, json={"message": "https://example.invalid"}).status_code == 422

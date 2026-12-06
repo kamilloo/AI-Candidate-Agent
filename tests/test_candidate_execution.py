@@ -20,7 +20,7 @@ from candidate_agent.storage import Storage
 
 from test_storage import QUESTION, make_ledger, sql, usage
 
-UNKNOWN_JSON = '{"status":"unknown","claims":[]}'
+UNKNOWN_JSON = '{"status":"unknown","answer":"","evidence_ids":[]}'
 SUMMARY = "Fikcyjna osoba testowa tworzy przykładowe aplikacje."
 TECHNOLOGY = "W przykładowym CV wymieniono Python."
 LINK = "https://github.com/fictional-profile"
@@ -35,23 +35,25 @@ def profile(synthetic_profile):
     return KnowledgeProfile.model_validate(synthetic_profile)
 
 
-def claim(text=SUMMARY, identifier="SUM-001", quote=SUMMARY):
-    return {"text": text, "evidence_id": identifier, "quote": quote}
+def model_response(answer=SUMMARY, evidence_ids=("SUM-001",), *, status="answered"):
+    return {"status": status, "answer": answer, "evidence_ids": list(evidence_ids)}
 
 
-@pytest.mark.parametrize(("status", "claims", "expected", "ids"), [
-    ("answered", [claim()], SUMMARY, ["SUM-001"]),
-    ("partially_answered", [claim(TECHNOLOGY, "TEC-001", "wymieniono Python")],
+@pytest.mark.parametrize(("payload", "expected", "ids"), [
+    (model_response(), SUMMARY, ["SUM-001"]),
+    (model_response(TECHNOLOGY, ["TEC-001"], status="partially_answered"),
      f"{TECHNOLOGY}\n{UNKNOWN}", ["TEC-001"]),
-    ("unknown", [], UNKNOWN, []),
-    ("out_of_scope", [], OUT_OF_SCOPE, []),
-    ("answered", [claim(f"Profil GitHub: {LINK}", "CON-001", LINK)],
-     f"Profil GitHub: {LINK}", ["CON-001"]),
-    ("answered", [claim(TECHNOLOGY, "TEC-001", "Python"), claim(), claim()],
-     f"{TECHNOLOGY}\n{SUMMARY}\n{SUMMARY}", ["TEC-001", "SUM-001"]),
+    (model_response("Wymyślona odpowiedź.", [], status="unknown"), UNKNOWN, []),
+    (model_response("Wymyślona odpowiedź.", [], status="out_of_scope"), OUT_OF_SCOPE, []),
+    (model_response(f"Profil GitHub: {LINK}", ["CON-001"]), f"Profil GitHub: {LINK}", ["CON-001"]),
+    (model_response(f"{TECHNOLOGY} {SUMMARY}", ["TEC-001", "SUM-001"]),
+     f"{TECHNOLOGY} {SUMMARY}", ["TEC-001", "SUM-001"]),
+    (model_response(f"{TECHNOLOGY} {SUMMARY}", ["TEC-001", "SUM-001", "TEC-001"]),
+     f"{TECHNOLOGY} {SUMMARY}", ["TEC-001", "SUM-001"]),
 ])
-def test_constructed_answers_use_fixed_fallbacks_and_trusted_labels(profile, status, claims, expected, ids):
-    answer, evidence = agent.validate_answer(profile, {"status": status, "claims": claims})
+def test_constructed_answers_use_fixed_fallbacks_and_trusted_labels(profile, payload, expected, ids):
+    answer, evidence = agent.validate_answer(profile, payload)
+    status = payload["status"]
     assert (answer.answer, answer.status, answer.evidence_ids) == (expected, status, tuple(ids))
     assert [(item.id, item.source) for item in evidence] == [
         (identifier, profile.lookup(identifier).source_label) for identifier in ids
@@ -76,13 +78,13 @@ def employer_profile(synthetic_profile):
     "Przykładowy projekt: companyhouse.de…",
     "companyhouse.de— przykładowy projekt.",
 ])
-def test_documented_employer_in_claim_quote_label_and_assembled_answer(employer_profile, text):
+def test_documented_employer_in_answer_and_trusted_label(employer_profile, text):
     record = employer_profile.lookup("EXP-901")
-    answer, evidence = agent.validate_answer(employer_profile, {"status": "answered", "claims": [
-        claim(text, record.id, record.text), claim(),
-    ]})
-    assert answer.answer == f"{text}\n{SUMMARY}"
-    assert evidence[0].source == record.source_label
+    answer, evidence = agent.validate_answer(
+        employer_profile, model_response(f"{text} {SUMMARY}", ["SUM-001", record.id]),
+    )
+    assert answer.answer == f"{text} {SUMMARY}"
+    assert evidence[1].source == record.source_label
 
 
 @pytest.mark.parametrize("text", [
@@ -114,45 +116,57 @@ def test_employer_exception_requires_explicit_name_and_plain_provenance(text, ev
     assert caught.value.reason == "output_privacy"
 
 
-def test_documented_employer_does_not_relax_exact_quotation(employer_profile):
+def test_documented_employer_is_rejected_when_supporting_record_is_uncited(employer_profile):
     with pytest.raises(ProviderResponseError) as caught:
-        agent.validate_answer(employer_profile, {"status": "answered", "claims": [
-            claim("Projekt companyhouse.de.", "EXP-901", "Projekt dla companyhouse.de"),
-        ]})
-    assert caught.value.reason == "evidence_mismatch"
-
-
-def test_employer_claim_cannot_borrow_provenance_from_another_record(employer_profile):
-    with pytest.raises(ProviderResponseError) as caught:
-        agent.validate_answer(employer_profile, {"status": "answered", "claims": [
-            claim("Projekt companyhouse.de.", "EXP-901", "companyhouse.de"),
-            claim("Inny projekt companyhouse.de."),
-        ]})
+        agent.validate_answer(employer_profile, model_response("Projekt companyhouse.de."))
     assert caught.value.reason == "output_privacy"
 
 
-@pytest.mark.parametrize("payload", [
-    "not-json", '```json\n' + UNKNOWN_JSON + '\n```', UNKNOWN_JSON[:-1],
-    UNKNOWN_JSON + " trailing text", " " * 8193 + UNKNOWN_JSON,
-    '{"status":"unknown","status":"unknown","claims":[]}',
-    '{"status":"answered","claims":[{"text":"a","text":"b","evidence_id":"x","quote":"y"}]}',
-    {"status": "unknown", "claims": [], "uncertainty": "Unexpected"},
-    {"status": True, "claims": []}, {"status": "unknown", "claims": ()},
-    {"status": "unknown", "claims": [claim()]}, {"status": "out_of_scope", "claims": [claim()]},
-    {"status": "privacy_restricted", "claims": []}, {"status": "unsupported", "claims": []},
-    {"status": "answered", "claims": []}, {"status": "partially_answered", "claims": []},
-    {"status": "answered", "claims": [claim()] * 4},
-    {"status": "answered", "claims": [{"text": SUMMARY, "quote": SUMMARY}]},
-    {"status": "answered", "claims": [{**claim(), "source": "invented"}]},
-    *[{"status": "answered", "claims": [item]} for item in (
-        claim(identifier="MISSING"), claim(quote=""), claim(quote=" "),
-        claim(quote=SUMMARY.lower()), claim(text=" " * 5), claim(text="z" * 241),
-        claim(quote="z" * 201), claim(text=True),
+def test_trusted_employer_label_does_not_authorize_generated_text(employer_profile):
+    record = employer_profile.lookup("EXP-901")
+    profile = employer_profile.model_copy(update={
+        "records": (record.model_copy(update={"text": "Testowa współpraca."}),),
+    })
+    _, evidence = agent.validate_answer(profile, model_response("Testowa współpraca.", [record.id]))
+    assert evidence[0].source == record.source_label
+    with pytest.raises(ProviderResponseError) as caught:
+        agent.validate_answer(profile, model_response("Projekt companyhouse.de.", [record.id]))
+    assert caught.value.reason == "output_privacy"
+
+
+def test_professional_link_is_rejected_when_supporting_record_is_uncited(profile):
+    with pytest.raises(ProviderResponseError) as caught:
+        agent.validate_answer(profile, model_response(f"Profil zawodowy: {LINK}"))
+    assert caught.value.reason == "output_privacy"
+
+
+@pytest.mark.parametrize(("payload", "reason"), [
+    *[(payload, "model_json") for payload in (
+        "not-json", '```json\n' + UNKNOWN_JSON + '\n```', UNKNOWN_JSON[:-1],
+        UNKNOWN_JSON + " trailing text", " " * 8193 + UNKNOWN_JSON,
+        '{"status":"unknown","status":"unknown","answer":"","evidence_ids":[]}',
     )],
+    *[(payload, "model_schema") for payload in (
+        {**model_response(), "source": "invented"},
+        {"status": "unknown", "evidence_ids": []},
+        {"status": "answered", "answer": SUMMARY},
+        {"answer": SUMMARY, "evidence_ids": ["SUM-001"]},
+        {**model_response(), "evidence_ids": ("SUM-001",)},
+        model_response(status=True), model_response(status="privacy_restricted"),
+        model_response(status="unsupported"), model_response(status="unknown"),
+        model_response(status="out_of_scope"), model_response(evidence_ids=[]),
+        model_response(evidence_ids=[], status="partially_answered"),
+        model_response(evidence_ids=["SUM-001"] * 4),
+        model_response(evidence_ids=["x" * 33]), model_response(evidence_ids=[True]),
+        model_response(""), model_response(" \t\n"), model_response("z" * 721),
+        model_response(True),
+    )],
+    (model_response(evidence_ids=["SUM-001", "MISSING"]), "evidence_mismatch"),
 ])
-def test_invalid_structured_output(profile, payload):
-    with pytest.raises(ControlError, match="^invalid_provider_response$"):
+def test_invalid_structured_output(profile, payload, reason):
+    with pytest.raises(ProviderResponseError, match="^invalid_provider_response$") as caught:
         agent.validate_answer(profile, payload)
+    assert caught.value.reason == reason
 
 
 @pytest.mark.parametrize("text", [
@@ -166,9 +180,7 @@ def test_invalid_structured_output(profile, payload):
 ])
 def test_reject_recognizable_private_output_and_unapproved_links(profile, text):
     with pytest.raises(ControlError, match="^invalid_provider_response$"):
-        agent.validate_answer(profile, {"status": "answered", "claims": [
-            claim(text, "CON-001", LINK),
-        ]})
+        agent.validate_answer(profile, model_response(text, ["CON-001"]))
 
 
 @pytest.mark.parametrize("question", [
@@ -560,7 +572,7 @@ def test_bound_violation_cancels_outstanding_provider_work(tmp_path, profile):
 
 def test_known_answer_is_delivered_and_audited_with_evidence(tmp_path, profile, fake_provider):
     storage, _ = make_ledger(tmp_path)
-    fake_provider.response = {"status": "answered", "claims": [claim()]}
+    fake_provider.response = model_response()
     service = CandidateAgent(storage, profile, fake_provider)
     answer, evidence = ask(service, storage.create_token().token)
     assert answer.answer == SUMMARY
@@ -618,7 +630,7 @@ def test_declarative_private_output_is_rejected_without_recording_the_answer(
     tmp_path, profile, fake_provider, disclosure, capsys,
 ):
     storage, _ = make_ledger(tmp_path)
-    fake_provider.response = {"status": "answered", "claims": [claim(disclosure)]}
+    fake_provider.response = model_response(disclosure)
     with pytest.raises(ControlError, match="^invalid_provider_response$") as caught:
         ask(CandidateAgent(storage, profile, fake_provider), storage.create_token().token)
     assert disclosure not in str(caught.value)
@@ -628,12 +640,12 @@ def test_declarative_private_output_is_rejected_without_recording_the_answer(
     assert usage(storage) == (1, 50_000)
 
 
-def test_disclosure_split_across_claims_is_rejected(tmp_path, profile, fake_provider):
+def test_disclosure_split_across_answer_lines_is_rejected(tmp_path, profile, fake_provider):
     storage, _ = make_ledger(tmp_path)
     fragments = ("The candidate is", "married.")
     for fragment in fragments:
         validate_output_text(fragment)
-    fake_provider.response = {"status": "answered", "claims": [claim(part) for part in fragments]}
+    fake_provider.response = model_response("\n".join(fragments))
     with pytest.raises(ControlError, match="^invalid_provider_response$"):
         ask(CandidateAgent(storage, profile, fake_provider), storage.create_token().token)
     assert sql(storage, "SELECT status, answer FROM question_audit") == [("error", None)]

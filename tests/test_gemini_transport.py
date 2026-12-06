@@ -14,7 +14,7 @@ from candidate_agent.agent import CandidateAgent, GeminiProvider, UNKNOWN, build
 from candidate_agent.config import Settings
 from candidate_agent.security import ControlError
 
-from test_candidate_execution import SUMMARY, UNKNOWN_JSON, ask, claim
+from test_candidate_execution import SUMMARY, UNKNOWN_JSON, ask, model_response
 from test_storage import make_ledger, sql, usage
 
 
@@ -87,8 +87,10 @@ def test_sdk_sends_one_nonstreaming_developer_api_http_request(
     assert wire["serviceTier"] == "standard"
     [instruction] = wire["systemInstruction"]["parts"]
     assert instruction == {"text": agent.SYSTEM_INSTRUCTION}
-    for rule in ("najwyżej 3 twierdzenia", "maksymalnie 240 znaków", "maksymalnie 200 znaków",
-                 "wielkość\nliter, odstępy i interpunkcję"):
+    for rule in ("maksymalnie 720 znaków", "najwyżej 3 identyfikatory",
+                 "wyłącznie\nfakty poparte przez rekordy wskazane w evidence_ids",
+                 "Oba statusy wymagają niepustej odpowiedzi i co najmniej jednego identyfikatora",
+                 "Dla unknown i out_of_scope zwróć pusty tekst w answer i pustą listę w evidence_ids"):
         assert rule in instruction["text"]
     [content] = wire["contents"]
     assert content["role"] == "user"
@@ -103,19 +105,20 @@ def test_sdk_sends_one_nonstreaming_developer_api_http_request(
         # these two nested fields, and live compatibility remains a gate.
         "thinkingConfig": {"thinking_level": "MINIMAL", "include_thoughts": False},
     }
-    schema = config["responseJsonSchema"]
-    assert schema["required"] == ["status", "claims"] and not schema["additionalProperties"]
-    assert schema["properties"]["status"]["enum"] == [
-        "answered", "partially_answered", "unknown", "out_of_scope",
-    ]
-    assert schema["properties"]["claims"]["maxItems"] == 3
-    assert schema["properties"]["claims"]["items"] == {"$ref": "#/$defs/ModelClaim"}
-    claim_schema = schema["$defs"]["ModelClaim"]
-    assert not claim_schema["additionalProperties"]
-    assert claim_schema["required"] == ["text", "evidence_id", "quote"]
-    assert {key: (value["minLength"], value["maxLength"])
-            for key, value in claim_schema["properties"].items()} == {
-        "text": (1, 240), "evidence_id": (1, 32), "quote": (1, 200),
+    assert config["responseJsonSchema"] == {
+        "title": "ModelResponse", "type": "object", "additionalProperties": False,
+        "required": ["status", "answer", "evidence_ids"],
+        "properties": {
+            "status": {
+                "title": "Status", "type": "string",
+                "enum": ["answered", "partially_answered", "unknown", "out_of_scope"],
+            },
+            "answer": {"title": "Answer", "type": "string", "maxLength": 720},
+            "evidence_ids": {
+                "title": "Evidence Ids", "type": "array", "maxItems": 3,
+                "items": {"type": "string", "minLength": 1, "maxLength": 32},
+            },
+        },
     }
     assert sql(storage, "SELECT known_estimate_microusd FROM attempts") == [(17 if error is None else None,)]
     logs = capsys.readouterr().out + caplog.text
@@ -138,15 +141,11 @@ def test_sdk_sends_one_nonstreaming_developer_api_http_request(
     )],
     (envelope(text=UNKNOWN_JSON[:-1]), "model_json"),
     (envelope(text='["synthetic invalid shape"]'), "model_schema"),
-    (envelope(text=json.dumps({"status": "answered", "claims": [claim(text="z" * 241)]})),
-     "model_schema"),
-    (envelope(text=json.dumps({"status": "answered", "claims": [claim(quote=SUMMARY.lower())]})),
-     "evidence_mismatch"),
-    (envelope(text=json.dumps({"status": "answered", "claims": [
-        claim("The candidate is"), claim("married."),
-    ]})), "output_privacy"),
+    (envelope(text=json.dumps(model_response("z" * 721))), "model_schema"),
+    (envelope(text=json.dumps(model_response(evidence_ids=["MISSING"]))), "evidence_mismatch"),
+    (envelope(text=json.dumps(model_response("The candidate is\nmarried."))), "output_privacy"),
     ({**envelope(), "usageMetadata": {"promptTokenCount": "synthetic bad count"}}, "provider_usage"),
-    (envelope(text=json.dumps({"status": "answered", "claims": [claim()]})), None),
+    (envelope(text=json.dumps(model_response())), None),
 ])
 def test_sdk_response_validation_and_accounting(tmp_path, response, reason, caplog):
     storage, _ = make_ledger(tmp_path)
@@ -194,7 +193,7 @@ def test_sdk_response_validation_and_accounting(tmp_path, response, reason, capl
         }
         assert event["elapsed_ms"] >= 0
     logs_text = repr(logs) + caplog.text
-    for private in (SUMMARY, SUMMARY.lower(), UNKNOWN_JSON, "synthetic invalid shape",
+    for private in (SUMMARY, UNKNOWN_JSON, "synthetic invalid shape", "z" * 721, "MISSING",
                     "synthetic bad count", "married.", "unavailable_tool", "additional part",
                     issued.token, "offline-test-key"):
         assert private not in logs_text
