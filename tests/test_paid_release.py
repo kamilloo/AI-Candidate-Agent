@@ -212,8 +212,11 @@ def test_paid_app_ingress_and_reservation_before_mock_network(
         page = client.get("/").text
         description = client.get("/openapi.json").json()["info"]["description"]
         assert page.count("Zapytaj o doświadczenie") == 1 and "Tryb testowy" not in page
+        assert "Przyjęte pytania i informacje z CV są przetwarzane przez Google Gemini." in page
+        assert "Google Gemini Paid Services" not in page
+        assert "Google Gemini Paid Services" in description
+        assert "Zapisy aplikacji i kontrolowane kopie usuwamy najpóźniej 7 dni" in page
         for text in (page, description):
-            assert "Google Gemini Paid Services" in text
             for internal in ("500000", "0.3", "M6A", "rezerwacj", "rozlicze", "gemini-3.1-flash-lite"):
                 assert internal not in text
         assert client.get("/v1/access", headers=auth).json()["remaining_queries"] == 1
