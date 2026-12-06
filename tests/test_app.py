@@ -5,6 +5,7 @@ import os
 import sqlite3
 import subprocess
 import sys
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import closing, contextmanager
 from datetime import UTC, datetime, timedelta
 from threading import Event
@@ -1093,6 +1094,32 @@ def test_queued_violation_persists_after_http_waiter_is_gone(settings, waiter):
 
     asyncio.run(verify())
     assert calls == 1 and usage(storage) == (1, 50_000)
+
+
+def test_billing_stop_runs_while_default_executor_is_blocked():
+    started, release = Event(), Event()
+
+    def occupy_executor():
+        started.set()
+        return release.wait(5)
+
+    async def verify():
+        loop = asyncio.get_running_loop()
+        loop.set_default_executor(ThreadPoolExecutor(max_workers=1))
+        normal_work = loop.run_in_executor(None, occupy_executor)
+        worker = DatabaseWorker()
+        try:
+            await eventually(started.is_set)
+            reservation = Reservation(*(str(uuid4()) for _ in range(3)), 50_000)
+            critical = worker.submit_billing_stop(reservation, lambda _: started.is_set())
+            assert await asyncio.wait_for(asyncio.shield(critical), timeout=1)
+            assert not normal_work.done()
+        finally:
+            release.set()
+            await normal_work
+            await worker.close()
+
+    asyncio.run(verify())
 
 
 def test_critical_queue_refusal_and_unstarted_job_are_reported(monkeypatch, capsys):

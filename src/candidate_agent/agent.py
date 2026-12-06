@@ -5,6 +5,7 @@ import asyncio
 import json
 import os
 import stat
+from collections.abc import Callable
 from copy import deepcopy
 from contextlib import AsyncExitStack
 from dataclasses import dataclass, field, replace
@@ -242,8 +243,8 @@ class GeminiProvider:
         if settings is None or transport is not None:
             raise ControlError("service_unavailable")
         try:
-            settings.require_gemini_demo()
-            revalidate_settings(settings).require_gemini_demo()
+            revalidate_settings(settings)
+            self._require_live_settings()
             if settings.gemini_profile == "candidate":
                 self.demo_profile = load_approved_profile(settings.profile_path)
             else:
@@ -255,12 +256,20 @@ class GeminiProvider:
             raise ControlError("service_unavailable") from None
         self._demo_prompt = build_prompt(self.demo_profile, DEMO_QUESTION)
 
+    def _require_live_settings(self) -> None:
+        if self._settings.paid_release:
+            self._settings.require_paid_release()
+        else:
+            self._settings.require_gemini_demo()
+
     async def generate(self, prompt: ProviderPrompt) -> ProviderOutput:
         if self._settings is not None:
             raise ControlError("service_unavailable")
         return await self._generate(prompt)
 
-    async def _generate(self, prompt: ProviderPrompt) -> ProviderOutput:
+    async def _generate(
+        self, prompt: ProviderPrompt, *, check_dispatch: Callable[[], None] | None = None,
+    ) -> ProviderOutput:
         from google import genai
         from google.genai import errors, types
 
@@ -270,7 +279,13 @@ class GeminiProvider:
             raise ControlError("request_timeout")
         live = self._settings is not None
         if live:
+            try:
+                self._require_live_settings()
+            except ValueError:
+                raise ControlError("service_unavailable") from None
             if prompt.evidence != self._demo_prompt.evidence:
+                raise ControlError("service_unavailable")
+            if self._settings.paid_release and check_dispatch is None:
                 raise ControlError("service_unavailable")
             if self._settings.gemini_profile == "synthetic" and prompt.question != self._demo_prompt.question:
                 raise ControlError("invalid_question")
@@ -297,6 +312,10 @@ class GeminiProvider:
                                         extensions=request.extensions)
             if len(body) > MAX_REQUEST_BYTES:
                 raise ControlError("service_unavailable")
+            if check_dispatch is not None:
+                check_dispatch()
+            if monotonic() >= prompt.deadline:
+                raise ControlError("request_timeout")
             dispatched = True
             response = await transport.handle_async_request(request)
             if not live:
@@ -496,9 +515,15 @@ class CandidateAgent:
         self, storage: Storage, profile: KnowledgeProfile, provider: Provider,
         *, database_worker: DatabaseWorker | None = None,
     ) -> None:
-        if (storage.settings.environment == "production" or storage.settings.paid_calls_enabled
-                or storage.settings.provider not in {"fake", "gemini"}):
+        if (storage.settings.provider not in {"fake", "gemini"}
+                or ((storage.settings.environment == "production" or storage.settings.paid_calls_enabled)
+                    and not storage.settings.paid_release)):
             raise ControlError("service_unavailable")
+        if storage.settings.paid_release:
+            storage.settings.require_paid_release()
+            storage.check_paid_worker()
+            if database_worker is None:
+                raise ControlError("service_unavailable")
         live = isinstance(provider, GeminiProvider) and provider._settings is not None
         if storage.settings.provider == "gemini":
             if (not live or type(provider) is not GeminiProvider or provider._settings is not storage.settings
@@ -527,7 +552,7 @@ class CandidateAgent:
         # Administrative state is authorized against the preceding SQLite snapshot.
         async with asyncio.timeout(remaining):
             if self.storage.settings.provider == "gemini":
-                return await self.provider._generate(prompt)
+                return await self.provider._generate(prompt, check_dispatch=self.storage.check_dispatch_latch)
             return await self.provider.generate(prompt)
 
     async def chat(
@@ -629,7 +654,14 @@ class CandidateAgent:
             "success_deadline": deadline, "usage_conflict": usage.conflicting,
         }
         try:
-            if self.database_worker is None:
+            if stop and self.storage.settings.paid_release:
+                persistence = self.database_worker.stop_paid_dispatch(self.storage, reservation)
+                await asyncio.shield(persistence)
+                finalized = await self.database_worker.run(
+                    monotonic() + 1, self.storage.finalize, reservation, **options,
+                    stop_already_persisted=True, finish_if_abandoned=True,
+                )
+            elif self.database_worker is None:
                 finalized = self.storage.finalize(reservation, **options)
             elif stop:
                 persistence = self.database_worker.submit_billing_stop(

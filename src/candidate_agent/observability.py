@@ -2,7 +2,7 @@
 import logging
 from contextvars import ContextVar
 from time import monotonic_ns
-from typing import Callable
+from typing import Callable, Literal
 from uuid import uuid4
 
 from starlette.types import ASGIApp, Message, Receive, Scope, Send
@@ -103,6 +103,7 @@ def emit_control_event(
     elapsed_ms: int | None = None, model: str | None = None,
     reported_total_tokens: int | None = None, reported_output_tokens: int | None = None,
     potential_output_tokens: int | None = None, pending_jobs: int | None = None,
+    accounting_mode: Literal["paid", "synthetic"] | None = None,
 ) -> None:
     """Emit internal control codes and server-generated correlation IDs only."""
     import structlog
@@ -121,7 +122,7 @@ def emit_control_event(
                        ("reported_total_tokens", reported_total_tokens),
                        ("reported_output_tokens", reported_output_tokens),
                        ("potential_output_tokens", potential_output_tokens),
-                       ("pending_jobs", pending_jobs)):
+                       ("pending_jobs", pending_jobs), ("accounting_mode", accounting_mode)):
         if value is not None:
             fields[key] = value
     if event == "privacy_request_blocked":

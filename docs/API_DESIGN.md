@@ -116,3 +116,14 @@ The client uses a bearer header and same-origin fetch requests that omit cookies
 Exhausted provider allowance is advisory in the browser. The Chat endpoint still makes the privacy decision before attempting a reservation. The page labels chat and access request IDs separately and uses the latest operation's verified ID in the recovery message. If a chat request times out, is cancelled, or loses its connection, its attempt may have already been reserved. The reviewer can refresh the access snapshot explicitly. Sending the question again starts a new request.
 
 The root page links to `/static/styles.css` and `/static/chat.js`. They are the only new routes and are omitted from OpenAPI. See [the M4 browser behavior and verification](DEVELOPMENT.md#m4-polish-recruitment-chat).
+
+## M6A paid release
+
+The existing REST contract applies in paid mode. The service requires a
+migrated ledger, single-use owner authorization and the configured Caddy
+socket peer and public hostname. Client forwarding headers confer no trust.
+Use the bearer credential supplied through recruitment correspondence.
+The Polish documentation describes credential use, response limitations and
+the applicable processing and retention notices across modes. Accounting,
+provider billing and profile revision details stay in the owner documentation. Readiness does not dispatch
+to Gemini or assert billing availability. [M6A release procedure](M6A_RELEASE.md)

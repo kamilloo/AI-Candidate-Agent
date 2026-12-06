@@ -1,13 +1,17 @@
 """Transactional SQLite credentials, permanent reservations and protected audit."""
 import asyncio
+import fcntl
 import hmac
 import json
 import os
 import sqlite3
+import stat
 from collections.abc import Callable, Iterator
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import contextmanager, closing
 from contextvars import ContextVar
 from dataclasses import dataclass, field
+from hashlib import sha256
 from importlib.resources import files
 from pathlib import Path
 from threading import Event, Lock
@@ -15,12 +19,15 @@ from time import monotonic, monotonic_ns, time_ns
 from typing import Literal, TypeVar
 from uuid import UUID, uuid4
 
-from .config import DEMO_QUESTION, Settings
+from .config import (
+    DEMO_QUESTION, DEMO_RESERVATION_UNITS, PAID_BUDGET_MICROUSD,
+    PAID_MAX_ATTEMPTS, PAID_RESERVATION_MICROUSD, Settings, revalidate_settings,
+)
 from .models import PrivacyRefusal
 from .observability import emit_control_event
 from .security import (
     ControlError, generate_token, sanitize_audit, screen_question, token_digest,
-    validate_question,
+    valid_token_format, validate_question,
 )
 
 DAY_MS = 86_400_000
@@ -64,12 +71,16 @@ class DatabaseWorker:
     even if the request times out or is disconnected.
     """
 
-    def __init__(self) -> None:
+    def __init__(self, *, paid: bool = False) -> None:
         self._normal_slot = asyncio.Semaphore(4)
         self._billing_slot = asyncio.Semaphore(1)
+        self._billing_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="billing-stop")
         self._normal_jobs = 0
         self._tasks: set[asyncio.Task] = set()
         self._billing_stops: dict[asyncio.Task, Reservation] = {}
+        self._paid = paid
+        self._paid_stop: asyncio.Task | None = None
+        self._marker_work: asyncio.Future | None = None
         self._closed = False
 
     async def run(
@@ -149,10 +160,12 @@ class DatabaseWorker:
             nonlocal dispatched
             async with self._billing_slot:
                 dispatched = True
-                return await asyncio.to_thread(execute)
+                return await asyncio.get_running_loop().run_in_executor(self._billing_executor, execute)
 
         def completed(task: asyncio.Task) -> None:
             self._billing_stops.pop(task)
+            if self._closed and not self._billing_stops:
+                self._billing_executor.shutdown(wait=False)
             if task.cancelled():
                 report("completion_unconfirmed" if dispatched else "not_executed")
             elif task.exception() is not None:
@@ -163,14 +176,67 @@ class DatabaseWorker:
         task.add_done_callback(completed)
         return task
 
+    def stop_paid_dispatch(self, storage: "Storage", reservation: "Reservation") -> asyncio.Task:
+        """Run independent stop writes within a process-level deadline."""
+        if self._paid_stop is not None:
+            return self._paid_stop
+        try:
+            sqlite_work = self.submit_billing_stop(reservation, storage._persist_sqlite_stop)
+            marker_executor = ThreadPoolExecutor(max_workers=1, thread_name_prefix="billing-marker")
+            try:
+                marker_work = asyncio.get_running_loop().run_in_executor(marker_executor, storage._persist_stop_marker)
+            finally:
+                marker_executor.shutdown(wait=False)
+        except Exception:
+            self._terminate_paid("stop_submission_failed", reservation)
+            raise
+        self._marker_work = marker_work
+        # A marker that finishes after the watchdog must still have its exception retrieved.
+        marker_work.add_done_callback(lambda future: None if future.cancelled() else future.exception())
+
+        async def supervise() -> None:
+            done, _ = await asyncio.wait(
+                (sqlite_work, marker_work), timeout=BILLING_STOP_BUDGET_SECONDS,
+            )
+            if not any(not job.cancelled() and job.exception() is None for job in done):
+                self._terminate_paid("durable_stop_unconfirmed", reservation)
+                raise ControlError("service_unavailable")
+            emit_control_event(
+                "billing_stop", started_ns=monotonic_ns(), outcome="durable_stop_confirmed",
+                request_id=reservation.request_id, credential_id=reservation.credential_id, attempt_id=reservation.id,
+            )
+
+        self._paid_stop = asyncio.create_task(supervise())
+        self._paid_stop.add_done_callback(lambda task: None if task.cancelled() else task.exception())
+        return self._paid_stop
+
+    @staticmethod
+    def _terminate_paid(reason: str, reservation: "Reservation | None" = None) -> None:
+        try:
+            emit_control_event(
+                "paid_worker_termination", started_ns=monotonic_ns(), outcome=reason,
+                request_id=reservation.request_id if reservation else None,
+                credential_id=reservation.credential_id if reservation else None,
+                attempt_id=reservation.id if reservation else None,
+            )
+        finally:
+            os._exit(70)
+
     async def close(self) -> None:
         self._closed = True
+        if not self._billing_stops:
+            self._billing_executor.shutdown(wait=False)
         started = monotonic_ns()
         tasks = self._tasks | self._billing_stops.keys()
+        if self._paid_stop is not None:
+            tasks.add(self._paid_stop)
+        if self._marker_work is not None:
+            tasks.add(self._marker_work)
         if not tasks:
             return
         try:
-            await asyncio.wait(tasks, timeout=DATABASE_SHUTDOWN_GRACE_SECONDS)
+            grace = DATABASE_SHUTDOWN_GRACE_SECONDS + (BILLING_STOP_BUDGET_SECONDS if self._paid else 0)
+            await asyncio.wait(tasks, timeout=grace)
         finally:
             pending = {task for task in tasks if not task.done()}
             normal_pending = len(pending & self._tasks)
@@ -187,6 +253,9 @@ class DatabaseWorker:
                         request_id=reservation.request_id, credential_id=reservation.credential_id,
                         attempt_id=reservation.id,
                     )
+            if pending and self._paid:
+                self._terminate_paid("shutdown_unfinished")
+                raise ControlError("service_unavailable")
 
 
 def utc_now_ms() -> int:
@@ -210,6 +279,10 @@ def _billing_stop_active(path: Path) -> bool:
     with _billing_stop_lock:
         if path in _billing_stops:
             return True
+    return _billing_marker_exists(path)
+
+
+def _billing_marker_exists(path: Path) -> bool:
     try:
         _billing_marker(path).lstat()
     except FileNotFoundError:
@@ -287,21 +360,144 @@ class Storage:
         self.path = settings.database_path.resolve()
         self.clock = clock
         self.busy_timeout_ms = busy_timeout_ms
+        self._paid_lock_fd: int | None = None
         _require_sqlite()
         with self._transaction("startup") as db:
-            with closing(sqlite3.connect(":memory:")) as expected:
-                expected.executescript(_schema())
-                schema_matches = _schema_objects(db) == _schema_objects(expected)
-            if (not schema_matches
-                    or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
-                    or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
-                raise sqlite3.DatabaseError
-            self.fixed_cost_microusd = self._check_accounting(db)["fixed_cost_microusd"]
+            self._check_schema(db)
+            budget = self._check_accounting(db)
+            self.fixed_cost_microusd = (
+                PAID_RESERVATION_MICROUSD if settings.paid_release else budget["fixed_cost_microusd"]
+            )
+
+    def _check_schema(self, db: sqlite3.Connection) -> None:
+        with closing(sqlite3.connect(":memory:")) as expected:
+            expected.executescript(_schema())
+            if self.settings.paid_release:
+                expected.executescript(files("candidate_agent").joinpath("paid.sql").read_text())
+            schema_matches = _schema_objects(db) == _schema_objects(expected)
+        if (not schema_matches or db.execute("PRAGMA integrity_check").fetchone()[0] != "ok"
+                or db.execute("PRAGMA foreign_key_check").fetchone() is not None):
+            raise sqlite3.DatabaseError
+
+    def transition_to_paid(self, *, expected_calls: int, expected_units: int) -> None:
+        """One-way owner operation. The old schema is verified under the same writer lock."""
+        if self.settings.paid_release:
+            raise ControlError("invalid_transition_mode")
+        with self._transaction("transition_paid") as db:
+            self._check_schema(db)
+            budget = self._check_accounting(db)
+            if (budget["calls_used"] != expected_calls or budget["committed_microusd"] != expected_units
+                    or budget["max_calls"] != 100 or budget["max_cost_microusd"] != PAID_BUDGET_MICROUSD
+                    or budget["fixed_cost_microusd"] != DEMO_RESERVATION_UNITS):
+                raise ControlError("unexpected_ledger_totals")
+            # executescript would implicitly commit the active transaction.
+            statement = ""
+            for line in files("candidate_agent").joinpath("paid.sql").read_text().splitlines(keepends=True):
+                statement += line
+                if sqlite3.complete_statement(statement):
+                    db.execute(statement)
+                    statement = ""
+            db.execute("INSERT INTO paid_release (id, ledger_id) VALUES (1, ?)", (str(uuid4()),))
+
+    def _paid_totals(self, db: sqlite3.Connection) -> tuple[int, int]:
+        count, reserved, mismatched = db.execute(
+            "SELECT count(*), coalesce(sum(p.reserved_microusd), 0), "
+            "count(*) FILTER (WHERE a.id IS NULL OR a.reserved_microusd != p.reserved_microusd "
+            "OR p.reserved_microusd != ? OR c.credential_id IS NULL) "
+            "FROM paid_attempts p LEFT JOIN attempts a ON a.id=p.attempt_id "
+            "LEFT JOIN paid_credentials c ON c.credential_id=a.credential_id",
+            (PAID_RESERVATION_MICROUSD,),
+        ).fetchone()
+        if mismatched or count > PAID_MAX_ATTEMPTS or reserved > PAID_BUDGET_MICROUSD:
+            raise sqlite3.DatabaseError
+        return count, reserved
+
+    def _startup_digest(self, ledger_id: str, nonce: str) -> str:
+        settings = self.settings
+        settings.require_paid_release()
+        identity = self.path.stat()
+        binding = {
+            "ledger": ledger_id, "release": settings.model_dump(mode="json"),
+            "device": identity.st_dev, "inode": identity.st_ino,
+            "paid_policy": [PAID_MAX_ATTEMPTS, PAID_RESERVATION_MICROUSD, PAID_BUDGET_MICROUSD],
+            "provider_key_digest": sha256(settings.provider_api_key.get_secret_value().encode()).hexdigest(),
+            "nonce": nonce,
+        }
+        return sha256(json.dumps(binding, sort_keys=True).encode()).hexdigest()
+
+    def _startup_state(self, db: sqlite3.Connection) -> sqlite3.Row:
+        self.settings.require_paid_release()
+        budget = self._check_accounting(db)
+        state = db.execute("SELECT * FROM paid_release WHERE id=1").fetchone()
+        if (state["worker_active"] or budget["stopped"] or _billing_stop_active(self.path)
+                or budget["evaluation_closed_at_ms"] is not None):
+            raise ControlError("paid_startup_blocked")
+        return state
+
+    def authorize_paid_start(self, *, billing_attested: bool) -> str:
+        if not self.settings.paid_release or billing_attested is not True:
+            raise ControlError("paid_attestation_required")
+        nonce = generate_token()
+        with self._transaction("authorize_paid_start") as db:
+            state = self._startup_state(db)
+            db.execute("UPDATE paid_release SET startup_digest=?, startup_expires_ms=? WHERE id=1",
+                       (self._startup_digest(state["ledger_id"], nonce), self.clock() + 300_000))
+        return nonce
+
+    def start_paid_worker(self, nonce: str) -> None:
+        if (not self.settings.paid_release or not valid_token_format(nonce)
+                or self._paid_lock_fd is not None):
+            raise ControlError("paid_startup_blocked")
+        fd = os.open(self.path, os.O_RDONLY | os.O_NOFOLLOW)
+        try:
+            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+            with self._transaction("start_paid") as db:
+                state = self._startup_state(db)
+                if (state["startup_digest"] is None or state["startup_expires_ms"] <= self.clock()
+                        or not hmac.compare_digest(state["startup_digest"],
+                                                   self._startup_digest(state["ledger_id"], nonce))):
+                    raise ControlError("paid_startup_blocked")
+                db.execute("UPDATE paid_release SET startup_digest=NULL, startup_expires_ms=NULL, "
+                           "worker_active=1 WHERE id=1")
+        except BaseException as exc:
+            os.close(fd)
+            if isinstance(exc, OSError):
+                raise ControlError("paid_startup_blocked") from None
+            raise
+        self._paid_lock_fd = fd
+
+    def finish_paid_worker(self) -> None:
+        if self._paid_lock_fd is None:
+            return
+        with self._transaction("finish_paid") as db:
+            db.execute("UPDATE paid_release SET worker_active=0 WHERE id=1")
+        os.close(self._paid_lock_fd)
+        self._paid_lock_fd = None
+
+    def check_paid_worker(self) -> None:
+        if self.settings.paid_release and self._paid_lock_fd is None:
+            raise ControlError("service_unavailable")
+
+    def accounting_summary(self) -> dict:
+        with self._transaction("accounting_summary", immediate=False) as db:
+            budget = self._check_accounting(db)
+            paid_count, paid_reserved = self._paid_totals(db) if self.settings.paid_release else (0, 0)
+            release = db.execute("SELECT ledger_id, worker_active FROM paid_release WHERE id=1").fetchone() \
+                if self.settings.paid_release else None
+            return {
+                "lifetime_attempts": budget["calls_used"], "synthetic_attempts": budget["calls_used"] - paid_count,
+                "synthetic_units": budget["committed_microusd"], "paid_attempts": paid_count,
+                "paid_reserved_microusd": paid_reserved, "stopped": bool(budget["stopped"]) or _billing_stop_active(self.path),
+                "ledger_id": release["ledger_id"] if release else None,
+                "worker_active": bool(release["worker_active"]) if release else False,
+            }
 
     @classmethod
     def initialize(cls, settings: Settings) -> None:
         """Create a new mode-0600 ledger explicitly. Existing paths are untouched."""
         _require_sqlite()
+        if settings.paid_release or settings.environment == "production" or settings.paid_calls_enabled:
+            raise ControlError("paid_requires_transition")
         if settings.fixed_cost_microusd is None:
             raise ControlError("fixed_cost_required")
         path = settings.database_path
@@ -380,21 +576,34 @@ class Storage:
         if budget is None:
             raise sqlite3.DatabaseError
         fixed_cost = budget["fixed_cost_microusd"]
+        paid_count = 0
+        historical_filter = ""
+        if self.settings.paid_release:
+            paid_count, _ = self._paid_totals(db)
+            if (fixed_cost != DEMO_RESERVATION_UNITS
+                    or db.execute("SELECT id FROM paid_release WHERE id=1").fetchone() is None):
+                raise sqlite3.DatabaseError
+            historical_filter = " WHERE id NOT IN (SELECT attempt_id FROM paid_attempts)"
+        elif db.execute("SELECT 1 FROM sqlite_schema WHERE name='paid_release'").fetchone() is not None:
+            raise sqlite3.DatabaseError
         totals = db.execute(
             "SELECT count(*), coalesce(sum(reserved_microusd), 0), "
-            "count(*) FILTER (WHERE reserved_microusd != ?), "
-            "count(*) FILTER (WHERE outcome = 'bound_violation') FROM attempts",
+            "count(*) FILTER (WHERE reserved_microusd != ?) FROM attempts" + historical_filter,
             (fixed_cost,),
         ).fetchone()
         if (budget["max_calls"] != self.settings.global_max_calls
                 or budget["max_cost_microusd"] != self.settings.global_max_cost_microusd
                 or not 0 < fixed_cost <= budget["max_cost_microusd"]
-                or self.settings.fixed_cost_microusd not in (None, fixed_cost)
+                or (not self.settings.paid_release and self.settings.fixed_cost_microusd not in (None, fixed_cost))
                 or not 0 <= budget["calls_used"] <= budget["max_calls"]
                 or not 0 <= budget["committed_microusd"] <= budget["max_cost_microusd"]
                 or budget["stopped"] not in (0, 1)
-                or tuple(totals[:3]) != (budget["calls_used"], budget["committed_microusd"], 0)
-                or (totals[3] and not budget["stopped"])
+                or tuple(totals) != (budget["calls_used"] - paid_count, budget["committed_microusd"], 0)
+                or (not budget["stopped"] and db.execute(
+                    "SELECT 1 FROM attempts WHERE outcome='bound_violation' LIMIT 1"
+                ).fetchone() is not None and not (
+                    self.settings.paid_release and _billing_marker_exists(self.path)
+                ))
                 or db.execute(
                     "SELECT 1 FROM credentials c WHERE queries_used != "
                     "(SELECT count(*) FROM attempts a WHERE a.credential_id=c.id) LIMIT 1"
@@ -406,7 +615,8 @@ class Storage:
                      max_calls: int | None = None) -> IssuedCredential:
         days = self.settings.token_valid_days if valid_days is None else valid_days
         limit = self.settings.default_token_calls if max_calls is None else max_calls
-        if not 1 <= days <= 7 or not 0 <= limit <= self.settings.global_max_calls:
+        maximum = 50 if self.settings.paid_release else self.settings.global_max_calls
+        if not 1 <= days <= 7 or not 0 <= limit <= maximum:
             raise ControlError("invalid_token_options")
         token = generate_token()
         credential_id = str(uuid4())
@@ -421,6 +631,8 @@ class Storage:
                 "max_queries) VALUES (?, ?, ?, ?, ?)",
                 (credential_id, token_digest(token), now, credential.expires_at_ms, limit),
             )
+            if self.settings.paid_release:
+                db.execute("INSERT INTO paid_credentials (credential_id) VALUES (?)", (credential_id,))
         return IssuedCredential(credential, token)
 
     def list_tokens(self) -> list[Credential]:
@@ -439,8 +651,7 @@ class Storage:
             if changed != 1:
                 raise ControlError("invalid_credential")
 
-    @staticmethod
-    def _authenticate(db: sqlite3.Connection, token: str, now: int) -> Credential:
+    def _authenticate(self, db: sqlite3.Connection, token: str, now: int) -> Credential:
         digest = token_digest(token)
         row = db.execute("SELECT * FROM credentials WHERE token_hash=?", (digest,)).fetchone()
         if (row is None or not hmac.compare_digest(row["token_hash"], digest)
@@ -450,6 +661,12 @@ class Storage:
             raise ControlError("credential_expired")
         if row["scope"] != "chat":
             raise ControlError("insufficient_scope")
+        if self.settings.paid_release and (
+            row["max_queries"] > 50 or db.execute(
+                "SELECT 1 FROM paid_credentials WHERE credential_id=?", (row["id"],),
+            ).fetchone() is None
+        ):
+            raise ControlError("invalid_credential")
         evaluation = db.execute("SELECT evaluation_closed_at_ms FROM budget WHERE id=1").fetchone()
         if evaluation is None:
             raise sqlite3.DatabaseError
@@ -524,6 +741,7 @@ class Storage:
         """Internal to prepare_chat, after authenticated admission, input validation,
         privacy screening and sanitization. Recheck credential and ledger under the writer lock.
         """
+        self.check_paid_worker()
         started = monotonic_ns()
         credential = None
         try:
@@ -531,14 +749,21 @@ class Storage:
                 now = self.clock()
                 credential = self._authenticate(db, token, now)
                 budget = self._check_accounting(db)
-                cost = budget["fixed_cost_microusd"]
+                cost = PAID_RESERVATION_MICROUSD if self.settings.paid_release else budget["fixed_cost_microusd"]
                 if budget["stopped"] or _billing_stop_active(self.path):
                     raise ControlError("service_unavailable")
-                if credential.remaining_queries <= 0:
+                if (credential.remaining_queries <= 0
+                        or (self.settings.paid_release and credential.queries_used >= 50)):
                     raise ControlError("credential_quota_exhausted")
                 if budget["calls_used"] >= budget["max_calls"]:
                     raise ControlError("global_call_limit")
-                if budget["committed_microusd"] + cost > budget["max_cost_microusd"]:
+                if self.settings.paid_release:
+                    paid_count, paid_reserved = self._paid_totals(db)
+                    if paid_count >= PAID_MAX_ATTEMPTS:
+                        raise ControlError("global_call_limit")
+                    if paid_reserved + cost > PAID_BUDGET_MICROUSD:
+                        raise ControlError("cost_limit")
+                elif budget["committed_microusd"] + cost > budget["max_cost_microusd"]:
                     raise ControlError("cost_limit")
                 reservation = Reservation(str(uuid4()), request_id, credential.id, cost)
                 db.execute(
@@ -553,15 +778,20 @@ class Storage:
                 )
                 db.execute("UPDATE credentials SET queries_used=queries_used+1 WHERE id=?",
                            (credential.id,))
+                if self.settings.paid_release:
+                    db.execute("INSERT INTO paid_attempts (attempt_id, reserved_microusd) VALUES (?, ?)",
+                               (reservation.id, cost))
                 db.execute("UPDATE budget SET calls_used=calls_used+1, "
-                           "committed_microusd=committed_microusd+? WHERE id=1", (cost,))
+                           "committed_microusd=committed_microusd+? WHERE id=1",
+                           (0 if self.settings.paid_release else cost,))
         except ControlError as exc:
             emit_control_event("reservation", started_ns=started, outcome=exc.code,
                                request_id=request_id, credential_id=credential.id if credential else None)
             raise
         emit_control_event("reservation", started_ns=started, outcome="committed",
                            request_id=request_id, credential_id=credential.id,
-                           attempt_id=reservation.id, reserved_microusd=cost)
+                           attempt_id=reservation.id, reserved_microusd=cost,
+                           accounting_mode="paid" if self.settings.paid_release else "synthetic")
         return reservation
 
     def _claim_dispatch(self, prepared: PreparedChat, *, elapsed_ms: int) -> bool:
@@ -571,8 +801,13 @@ class Storage:
         replaces it with the elapsed time for the complete operation.
         """
         reservation = prepared.reservation
+        self.check_paid_worker()
         with self._transaction("dispatch", request_id=reservation.request_id) as db:
             self._check_accounting(db)
+            if self.settings.paid_release and db.execute(
+                "SELECT 1 FROM paid_attempts WHERE attempt_id=?", (reservation.id,)
+            ).fetchone() is None:
+                return False
             return db.execute(
                 "UPDATE attempts SET elapsed_ms=? "
                 "WHERE id=? AND request_id=? AND credential_id=? AND reserved_microusd=? "
@@ -595,11 +830,13 @@ class Storage:
 
     def check_dispatch_latch(self) -> None:
         """Check the process latch without filesystem or database I/O."""
+        self.check_paid_worker()
         with _billing_stop_lock:
             if self.path in _billing_stops:
                 raise ControlError("service_unavailable")
 
     def _check_dispatch_stop(self, reservation: Reservation) -> None:
+        self.check_paid_worker()
         with self._transaction("dispatch_stop", immediate=False,
                                request_id=reservation.request_id) as db:
             budget = self._check_accounting(db)
@@ -619,7 +856,7 @@ class Storage:
         elapsed_ms: int | None = None, input_tokens: int | None = None,
         output_tokens: int | None = None, known_estimate_microusd: int | None = None,
         model: str | None = None, success_deadline: float | None = None,
-        usage_conflict: bool = False,
+        usage_conflict: bool = False, stop_already_persisted: bool = False,
     ) -> bool:
         """Finalize with trusted M2B output only after evidence and privacy validation.
 
@@ -627,7 +864,7 @@ class Storage:
         for committed finalization before returning success. Repeated finalization
         returns False, and every outcome preserves the original reservation.
         """
-        if outcome == "bound_violation" or usage_conflict:
+        if (outcome == "bound_violation" or usage_conflict) and not stop_already_persisted:
             # Commit the stop independently so an audit write failure cannot roll it back.
             reason = "bound_violation" if outcome == "bound_violation" else "usage_conflict"
             self.stop_for_bound_violation(reservation, reason=reason)
@@ -679,6 +916,7 @@ class Storage:
                            reserved_microusd=reservation.reserved_microusd,
                            input_tokens=input_tokens, output_tokens=output_tokens,
                            known_estimate_microusd=known_estimate_microusd,
+                           accounting_mode="paid" if self.settings.paid_release else "synthetic",
                            elapsed_ms=elapsed_ms, model=model)
         return True
 
@@ -701,9 +939,7 @@ class Storage:
             emit_control_event("billing_stop", started_ns=started, outcome="marker_write_failed",
                                **correlation)
         try:
-            with self._transaction("billing_stop", request_id=correlation.get("request_id")) as db:
-                if db.execute("UPDATE budget SET stopped=1 WHERE id=1").rowcount != 1:
-                    raise sqlite3.DatabaseError
+            self._persist_sqlite_stop(reservation)
         except ControlError:
             emit_control_event(
                 "billing_stop", started_ns=started,
@@ -713,17 +949,27 @@ class Storage:
             raise
         emit_control_event("billing_stop", started_ns=started, outcome=reason, **correlation)
 
+    def _persist_sqlite_stop(self, reservation: Reservation | None) -> bool:
+        with self._transaction("billing_stop", request_id=reservation.request_id if reservation else None) as db:
+            if db.execute("UPDATE budget SET stopped=1 WHERE id=1").rowcount != 1:
+                raise sqlite3.DatabaseError
+        return True
+
     def _persist_stop_marker(self) -> None:
         # A durable marker survives a SQL write failure and contains no payload.
+        marker = _billing_marker(self.path)
         try:
-            fd = os.open(_billing_marker(self.path), os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            fd = os.open(marker, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
         except FileExistsError:
-            pass
-        else:
-            try:
-                os.fsync(fd)
-            finally:
-                os.close(fd)
+            # A prior attempt may have created the file and failed to sync it.
+            fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        try:
+            info = os.fstat(fd)
+            if not stat.S_ISREG(info.st_mode) or info.st_size:
+                raise OSError("Invalid billing stop marker")
+            os.fsync(fd)
+        finally:
+            os.close(fd)
         directory = os.open(self.path.parent, os.O_RDONLY | os.O_DIRECTORY)
         try:
             os.fsync(directory)

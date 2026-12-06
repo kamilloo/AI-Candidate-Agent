@@ -1,5 +1,6 @@
 """Validated non-public settings. No configuration is loaded at import time."""
 import re
+from ipaddress import IPv4Address, IPv4Network
 from pathlib import Path
 from typing import Annotated, Literal
 
@@ -11,6 +12,10 @@ DEMO_QUESTION = "Co opisuje fikcyjny profil testowy?"
 DEMO_RESERVATION_UNITS = 50_000
 DEMO_INPUT_TOKEN_LIMIT = 16_384
 DEMO_OUTPUT_TOKEN_LIMIT = 1_000
+PAID_RESERVATION_MICROUSD = 500_000
+PAID_BUDGET_MICROUSD = 5_000_000
+PAID_MAX_ATTEMPTS = 8
+PAID_HOST = "ai-candidate-agent.kamilpietka.dev"
 
 
 class ConfigurationError(RuntimeError):
@@ -26,10 +31,12 @@ class Settings(BaseSettings):
     environment: Literal["development", "test", "production"] = "development"
     provider: Literal["fake", "gemini"] = "fake"
     paid_calls_enabled: bool = False
+    gemini_release: Literal["disabled", "paid_candidate_standard"] = "disabled"
     gemini_free_tier_confirmed: bool = False
     gemini_synthetic_accounting_approved: bool = False
     gemini_profile: Literal["synthetic", "candidate"] = "synthetic"
     gemini_candidate_data_authorized: bool = False
+    caddy_peer_ip: IPv4Address | None = None
     database_path: Path = Path("private/agent.db")
     profile_path: Path = Path("data/candidate.example.yaml")
     provider_api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
@@ -56,37 +63,45 @@ class Settings(BaseSettings):
         if (self.fixed_cost_microusd is not None
                 and self.fixed_cost_microusd > self.global_max_cost_microusd):
             raise ValueError("One reservation exceeds the configured budget")
-        if self.environment == "production":
-            if self.provider != "gemini":
-                raise ValueError("Production requires the approved real provider")
-            if not self.provider_api_key or not self.provider_api_key.get_secret_value().strip():
-                raise ValueError("Production provider credential is missing")
-            if not self.model or not self.model.strip():
-                raise ValueError("Production model is missing")
-            if self.profile_path.name == "candidate.example.yaml":
-                raise ValueError("Synthetic profile is prohibited in production")
-            if not self.profile_path.is_file() or not self.database_path.is_file():
-                raise ValueError("Private profile or initialized database is missing")
-            if any(value is None for value in (
-                self.max_billable_input_tokens, self.max_billable_output_tokens,
-                self.fixed_cost_microusd,
-            )):
-                raise ValueError("Billable bounds are missing")
-            # Complete billing and restart authorization remain release gates.
-            raise ValueError("Production startup is disabled through milestone M2B")
-        if self.paid_calls_enabled is not False:
-            raise ValueError("Paid calls are disabled")
-        if self.provider == "gemini":
+        if self.environment == "production" or self.paid_calls_enabled or self.paid_release:
+            self.require_paid_release()
+        elif self.caddy_peer_ip is not None:
+            raise ValueError("Trusted ingress requires the paid release")
+        elif self.provider == "gemini":
             self.require_gemini_demo()
         elif (self.gemini_free_tier_confirmed or self.gemini_synthetic_accounting_approved
               or self.gemini_profile != "synthetic" or self.gemini_candidate_data_authorized):
             raise ValueError("Gemini demo approvals require the Gemini provider")
         return self
 
+    @property
+    def paid_release(self) -> bool:
+        return self.gemini_release == "paid_candidate_standard"
+
+    def require_paid_release(self) -> None:
+        key = self.provider_api_key
+        if (not self.paid_release or self.environment != "production" or self.provider != "gemini"
+                or self.paid_calls_enabled is not True or self.gemini_profile != "candidate"
+                or self.gemini_candidate_data_authorized is not True
+                or self.gemini_free_tier_confirmed or self.gemini_synthetic_accounting_approved
+                or self.model != GEMINI_MODEL or not isinstance(key, SecretStr)
+                or not re.fullmatch(r"[A-Za-z0-9_.-]{1,256}", key.get_secret_value())
+                or self.profile_path.name == "candidate.example.yaml"
+                or self.fixed_cost_microusd != PAID_RESERVATION_MICROUSD
+                or self.global_max_cost_microusd != PAID_BUDGET_MICROUSD
+                or self.global_max_calls != 100 or not 1 <= self.default_token_calls <= 50
+                or self.max_billable_input_tokens != DEMO_INPUT_TOKEN_LIMIT
+                or self.max_billable_output_tokens != DEMO_OUTPUT_TOKEN_LIMIT
+                or not isinstance(self.caddy_peer_ip, IPv4Address)
+                or not any(self.caddy_peer_ip in IPv4Network(network)
+                           for network in ("10.0.0.0/8", "172.16.0.0/12", "192.168.0.0/16"))):
+            raise ValueError("Paid candidate release requirements are incomplete")
+
     def require_gemini_demo(self) -> None:
         key = self.provider_api_key
         if (self.environment != "development" or self.provider != "gemini"
                 or self.paid_calls_enabled is not False
+                or self.gemini_release != "disabled"
                 or self.gemini_free_tier_confirmed is not True
                 or self.gemini_synthetic_accounting_approved is not True
                 or self.gemini_profile not in ("synthetic", "candidate")

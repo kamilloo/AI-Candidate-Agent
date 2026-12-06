@@ -48,6 +48,7 @@ def options(tmp_path):
     ("gemini_free_tier_confirmed", False), ("gemini_synthetic_accounting_approved", False),
     ("environment", "test"), ("environment", "production"), ("model", "different"),
     ("paid_calls_enabled", True), ("fixed_cost_microusd", 5_596),
+    ("gemini_release", "paid_candidate_standard"),
     ("max_billable_input_tokens", None), ("max_billable_output_tokens", 1001),
     ("provider_api_key", " "),
 ])
@@ -187,7 +188,9 @@ def test_candidate_mode_uses_approved_evidence_and_keeps_original_ledger(
     first = sql(ledger, "SELECT id, reserved_microusd, outcome FROM attempts")
     with local_client(create_app(settings=candidate)) as client:
         page = client.get("/").text
-        assert "zatwierdzonym profilem kandydata" in page and "przekazywane do Google" in page
+        assert "Tryb testowy" in page and "zatwierdzone informacje z CV kandydata" in page
+        assert "przekazywane do Google Gemini" in page and "Paid Services" not in page
+        assert page.count("Zapytaj o doświadczenie") == 1
         assert quote not in page and DEMO_QUESTION not in page
         refusal = client.post("/v1/chat", headers=headers, json={"message": "Jaki jest prywatny adres kandydata?"})
         assert refusal.json()["status"] == "privacy_restricted"
@@ -246,8 +249,10 @@ def test_demo_https_boundary_and_ledger(options, case, status, outcome, monkeypa
     app = create_app(settings=config)
     with local_client(app) as client:
         page = client.get("/")
-        assert page.status_code == 200 and "Lokalna demonstracja Gemini" in page.text
-        assert "syntetycznych jednostek" in page.text and "Google przetwarza dane testowe" in page.text
+        assert page.status_code == 200 and "Tryb testowy" in page.text
+        assert page.text.count("Zapytaj o doświadczenie") == 1
+        assert "dane testowe są przekazywane do Google Gemini" in page.text
+        assert "jednostek" not in page.text and DEMO_QUESTION in page.text
         assert client.get("/v1/health", headers={"X-Forwarded-For": "127.0.0.1"}).status_code == 503
         assert client.get("/v1/health", headers={"Host": "example.invalid"}).status_code == 503
         assert client.post("/v1/chat", json={"message": DEMO_QUESTION}).status_code == 401
