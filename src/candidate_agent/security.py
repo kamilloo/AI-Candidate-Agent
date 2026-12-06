@@ -9,7 +9,7 @@ from typing import Any
 
 from .config import Settings
 from .models import ChatQuestion, PrivacyRefusal
-from .observability import emit_control_event
+from .observability import ProviderRejectionReason, emit_control_event
 
 
 class ControlError(RuntimeError):
@@ -19,6 +19,14 @@ class ControlError(RuntimeError):
         super().__init__(code)
         self.code = code
         self.retry_after = retry_after
+
+
+class ProviderResponseError(ControlError):
+    """Keep the internal rejection reason separate from the public error code."""
+
+    def __init__(self, reason: ProviderRejectionReason) -> None:
+        super().__init__("invalid_provider_response")
+        self.reason = reason
 
 
 def generate_token() -> str:
@@ -268,7 +276,7 @@ def validate_output_text(text: str, *, evidence_text: str = "") -> None:
         if (value not in approved_links
                 or text[max(0, start - 2):start] == "]("
                 or (start > 0 and text[start - 1] in "/@")):
-            raise ControlError("invalid_provider_response")
+            raise ProviderResponseError(ProviderRejectionReason.PRIVACY)
         return " "
 
     documented_values = {match[0].rstrip(".!?,;)") for match in _OUTPUT_LINK.finditer(evidence_text)}
@@ -277,11 +285,11 @@ def validate_output_text(text: str, *, evidence_text: str = "") -> None:
         value.casefold() for value in documented_values if _DOTTED_TECHNOLOGY.fullmatch(value)
     }
     if not text.strip() or _forbidden_characters(text):
-        raise ControlError("invalid_provider_response")
+        raise ProviderResponseError(ProviderRejectionReason.PRIVACY)
     normalized = unicodedata.normalize("NFKC", _OUTPUT_LINK.sub(check_link, text))
     folded = unicodedata.normalize("NFKD", normalized.casefold()).replace("ł", "l").replace("’", "'")
     folded = " ".join("".join(c for c in folded if not unicodedata.combining(c)).split())
     if (_forbidden_characters(normalized) or _URL.search(normalized)
             or _OUTPUT_LINK.search(normalized) or privacy_restricted(normalized)
             or _OUTPUT_PRIVATE.search(folded) or sanitize_audit(normalized)[1]):
-        raise ControlError("invalid_provider_response")
+        raise ProviderResponseError(ProviderRejectionReason.PRIVACY)

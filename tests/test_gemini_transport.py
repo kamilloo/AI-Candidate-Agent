@@ -7,13 +7,14 @@ from importlib.metadata import version
 
 import httpx
 import pytest
+from structlog.testing import capture_logs
 
 from candidate_agent import agent
 from candidate_agent.agent import CandidateAgent, GeminiProvider, UNKNOWN, build_prompt, load_profile
 from candidate_agent.config import Settings
 from candidate_agent.security import ControlError
 
-from test_candidate_execution import UNKNOWN_JSON, ask
+from test_candidate_execution import SUMMARY, UNKNOWN_JSON, ask, claim
 from test_storage import make_ledger, sql, usage
 
 
@@ -84,7 +85,11 @@ def test_sdk_sends_one_nonstreaming_developer_api_http_request(
     wire = json.loads(request.content)
     assert set(wire) == {"contents", "systemInstruction", "generationConfig", "serviceTier"}
     assert wire["serviceTier"] == "standard"
-    assert wire["systemInstruction"]["parts"] == [{"text": agent.SYSTEM_INSTRUCTION}]
+    [instruction] = wire["systemInstruction"]["parts"]
+    assert instruction == {"text": agent.SYSTEM_INSTRUCTION}
+    for rule in ("najwyżej 3 twierdzenia", "maksymalnie 240 znaków", "maksymalnie 200 znaków",
+                 "wielkość\nliter, odstępy i interpunkcję"):
+        assert rule in instruction["text"]
     [content] = wire["contents"]
     assert content["role"] == "user"
     evidence, question = [json.loads(part["text"]) for part in content["parts"]]
@@ -119,18 +124,31 @@ def test_sdk_sends_one_nonstreaming_developer_api_http_request(
         assert private not in logs
 
 
-@pytest.mark.parametrize("response", [
-    envelope(reason="MAX_TOKENS"), envelope(reason="SAFETY"), envelope(text=UNKNOWN_JSON[:-1]),
-    envelope(parts=[{"functionCall": {"name": "unavailable_tool"}}]),
-    envelope(parts=[{"text": UNKNOWN_JSON, "functionCall": {"name": "unavailable_tool"}}]),
-    envelope(parts=[{"text": UNKNOWN_JSON}, {"text": "additional part"}]),
-    envelope(parts=[{"text": UNKNOWN_JSON, "thought": True}]),
-    envelope(parts=[{"text": UNKNOWN_JSON, "thoughtSignature": 123}]),
-    {**envelope(), "candidates": envelope()["candidates"] * 2},
-    {**envelope(), "candidates": []}, {**envelope(), "promptFeedback": {"blockReason": "SAFETY"}},
-    '{"candidates":[],"candidates":[]}', "not JSON", " " * (64 * 1024 + 1),
+@pytest.mark.parametrize(("response", "reason"), [
+    *[(response, "provider_envelope") for response in (
+        envelope(reason="MAX_TOKENS"), envelope(reason="SAFETY"),
+        envelope(parts=[{"functionCall": {"name": "unavailable_tool"}}]),
+        envelope(parts=[{"text": UNKNOWN_JSON, "functionCall": {"name": "unavailable_tool"}}]),
+        envelope(parts=[{"text": UNKNOWN_JSON}, {"text": "additional part"}]),
+        envelope(parts=[{"text": UNKNOWN_JSON, "thought": True}]),
+        envelope(parts=[{"text": UNKNOWN_JSON, "thoughtSignature": 123}]),
+        {**envelope(), "candidates": envelope()["candidates"] * 2},
+        {**envelope(), "candidates": []}, {**envelope(), "promptFeedback": {"blockReason": "SAFETY"}},
+        '{"candidates":[],"candidates":[]}', "not JSON", " " * (64 * 1024 + 1),
+    )],
+    (envelope(text=UNKNOWN_JSON[:-1]), "model_json"),
+    (envelope(text='["synthetic invalid shape"]'), "model_schema"),
+    (envelope(text=json.dumps({"status": "answered", "claims": [claim(text="z" * 241)]})),
+     "model_schema"),
+    (envelope(text=json.dumps({"status": "answered", "claims": [claim(quote=SUMMARY.lower())]})),
+     "evidence_mismatch"),
+    (envelope(text=json.dumps({"status": "answered", "claims": [
+        claim("The candidate is"), claim("married."),
+    ]})), "output_privacy"),
+    ({**envelope(), "usageMetadata": {"promptTokenCount": "synthetic bad count"}}, "provider_usage"),
+    (envelope(text=json.dumps({"status": "answered", "claims": [claim()]})), None),
 ])
-def test_invalid_sdk_envelopes_never_continue_or_return_success(tmp_path, response):
+def test_sdk_response_validation_and_accounting(tmp_path, response, reason, caplog):
     storage, _ = make_ledger(tmp_path)
     profile = load_profile(Settings().profile_path)
     calls = 0
@@ -143,12 +161,43 @@ def test_invalid_sdk_envelopes_never_continue_or_return_success(tmp_path, respon
         return httpx.Response(200, json=response)
 
     combined = CandidateAgent(storage, profile, GeminiProvider(httpx.MockTransport(transport)))
-    with pytest.raises(ControlError, match="invalid_provider_response"):
-        ask(combined, storage.create_token().token)
+    issued = storage.create_token()
+    with capture_logs() as logs:
+        if reason is None:
+            answer, evidence = ask(combined, issued.token)
+            assert answer.answer == SUMMARY
+            assert [(item.id, item.source) for item in evidence] == [
+                ("SUM-001", profile.lookup("SUM-001").source_label),
+            ]
+        else:
+            with pytest.raises(ControlError, match="^invalid_provider_response$"):
+                ask(combined, issued.token)
     assert calls == 1
-    assert sql(storage, "SELECT outcome FROM attempts") == [("invalid_output",)]
-    assert sql(storage, "SELECT answer FROM question_audit") == [(None,)]
+    outcome = "success" if reason is None else "invalid_output"
+    [attempt] = sql(storage, "SELECT id, request_id, outcome, input_tokens, output_tokens, "
+                            "known_estimate_microusd FROM attempts")
+    attempt_id, request_id, actual_outcome, *counts = attempt
+    expected_counts = [11, 9, 17] if isinstance(response, dict) and reason != "provider_usage" else [None] * 3
+    assert actual_outcome == outcome and counts == expected_counts
+    assert sql(storage, "SELECT answer FROM question_audit") == [(SUMMARY if reason is None else None,)]
     assert usage(storage) == (1, 50_000)
+    assert storage.authenticate(issued.token).queries_used == 1
+    rejections = [event for event in logs if event["event"] == "provider_response_rejected"]
+    if reason is None:
+        assert rejections == []
+    else:
+        [event] = rejections
+        assert event == {
+            "event": "provider_response_rejected", "log_level": "info",
+            "rejection_reason": reason, "outcome": outcome, "elapsed_ms": event["elapsed_ms"],
+            "attempt_id": attempt_id, "request_id": request_id, "credential_id": issued.credential.id,
+        }
+        assert event["elapsed_ms"] >= 0
+    logs_text = repr(logs) + caplog.text
+    for private in (SUMMARY, SUMMARY.lower(), UNKNOWN_JSON, "synthetic invalid shape",
+                    "synthetic bad count", "married.", "unavailable_tool", "additional part",
+                    issued.token, "offline-test-key"):
+        assert private not in logs_text
 
 
 def test_sdk_adapter_refuses_live_transport_and_an_expired_deadline():

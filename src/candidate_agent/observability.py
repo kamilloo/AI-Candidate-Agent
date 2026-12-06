@@ -1,6 +1,7 @@
 """Request correlation and safe metadata-only event foundation."""
 import logging
 from contextvars import ContextVar
+from enum import StrEnum
 from time import monotonic_ns
 from typing import Callable, Literal
 from uuid import uuid4
@@ -9,6 +10,15 @@ from starlette.types import ASGIApp, Message, Receive, Scope, Send
 
 _request_id: ContextVar[str | None] = ContextVar("request_id", default=None)
 EventSink = Callable[..., None]
+
+
+class ProviderRejectionReason(StrEnum):
+    ENVELOPE = "provider_envelope"
+    USAGE = "provider_usage"
+    JSON = "model_json"
+    SCHEMA = "model_schema"
+    EVIDENCE = "evidence_mismatch"
+    PRIVACY = "output_privacy"
 
 
 def current_request_id() -> str | None:
@@ -104,6 +114,7 @@ def emit_control_event(
     reported_total_tokens: int | None = None, reported_output_tokens: int | None = None,
     potential_output_tokens: int | None = None, pending_jobs: int | None = None,
     accounting_mode: Literal["paid", "synthetic"] | None = None,
+    rejection_reason: ProviderRejectionReason | None = None,
 ) -> None:
     """Emit internal control codes and server-generated correlation IDs only."""
     import structlog
@@ -117,6 +128,8 @@ def emit_control_event(
     }
     if reserved_microusd is not None:
         fields["reserved_microusd"] = reserved_microusd
+    if isinstance(rejection_reason, ProviderRejectionReason):
+        fields["rejection_reason"] = rejection_reason.value
     for key, value in (("input_tokens", input_tokens), ("output_tokens", output_tokens),
                        ("known_estimate_microusd", known_estimate_microusd), ("model", model),
                        ("reported_total_tokens", reported_total_tokens),
