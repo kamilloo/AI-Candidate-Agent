@@ -15,7 +15,7 @@ from candidate_agent import agent, storage as storage_module
 from candidate_agent.agent import CandidateAgent, ProviderOutput, UNKNOWN, OUT_OF_SCOPE
 from candidate_agent.config import Settings
 from candidate_agent.models import KnowledgeProfile, PrivacyRefusal
-from candidate_agent.security import ControlError, validate_output_text
+from candidate_agent.security import ControlError, ProviderResponseError, validate_output_text
 from candidate_agent.storage import Storage
 
 from test_storage import QUESTION, make_ledger, sql, usage
@@ -56,6 +56,79 @@ def test_constructed_answers_use_fixed_fallbacks_and_trusted_labels(profile, sta
     assert [(item.id, item.source) for item in evidence] == [
         (identifier, profile.lookup(identifier).source_label) for identifier in ids
     ]
+
+
+@pytest.fixture
+def employer_profile(synthetic_profile):
+    synthetic_profile["records"].append({
+        "id": "EXP-901", "category": "professional_experience", "text": "Testowa współpraca z companyhouse.de.",
+        "source_label": "CV — próbny projekt (companyhouse.de)",
+    })
+    return KnowledgeProfile.model_validate(synthetic_profile)
+
+
+@pytest.mark.parametrize("text", [
+    "Przykładowy projekt dla companyhouse.de.",
+    "Przykładowy projekt (companyhouse.de), opisany w CV.",
+    "Przykładowy projekt „companyhouse.de”.",
+    "Przykładowy projekt: companyhouse.de; dalsze informacje w CV.",
+    "Przykładowy projekt: companyhouse.de!",
+    "Przykładowy projekt: companyhouse.de…",
+    "companyhouse.de— przykładowy projekt.",
+])
+def test_documented_employer_in_claim_quote_label_and_assembled_answer(employer_profile, text):
+    record = employer_profile.lookup("EXP-901")
+    answer, evidence = agent.validate_answer(employer_profile, {"status": "answered", "claims": [
+        claim(text, record.id, record.text), claim(),
+    ]})
+    assert answer.answer == f"{text}\n{SUMMARY}"
+    assert evidence[0].source == record.source_label
+
+
+@pytest.mark.parametrize("text", [
+    "https://companyhouse.de", "http:companyhouse.de", "//companyhouse.de",
+    "www.companyhouse.de", "companyhouse.de/projekt", "companyhouse.de?q=projekt",
+    "companyhouse.de#projekt", "companyhouse.de.evil.test", "companyhouse.de-evil",
+    "companyhouse.de:8000", "user:pass@companyhouse.de", "companyhouse.de@evil.test",
+    "[firma](companyhouse.de)", "[firma]( companyhouse.de )",
+    "[profil companyhouse.de firmy](relative)", "<companyhouse.de>",
+    "[a [b] companyhouse.de c](relative)", r"[a \] companyhouse.de c](relative)",
+    "[firma]: companyhouse.de", "[firma]((companyhouse.de))",
+    "companyhouse.de．evil.test", "Firma companyhouse.de, kandydat jest żonaty.",
+])
+def test_employer_exception_rejects_links_variants_and_private_details(text):
+    with pytest.raises(ProviderResponseError) as caught:
+        validate_output_text(text, evidence_text="Testowa współpraca z companyhouse.de.")
+    assert caught.value.reason == "output_privacy"
+
+
+@pytest.mark.parametrize(("text", "evidence"), [
+    ("companyhouse.de.", ""),
+    ("companyhouse.de.", "https://companyhouse.de"),
+    ("companyhouse.de.", "Adres [firmy](companyhouse.de)."),
+    ("some-employer.test.", "W CV zapisano some-employer.test."),
+])
+def test_employer_exception_requires_explicit_name_and_plain_provenance(text, evidence):
+    with pytest.raises(ProviderResponseError) as caught:
+        validate_output_text(text, evidence_text=evidence)
+    assert caught.value.reason == "output_privacy"
+
+
+def test_documented_employer_does_not_relax_exact_quotation(employer_profile):
+    with pytest.raises(ProviderResponseError) as caught:
+        agent.validate_answer(employer_profile, {"status": "answered", "claims": [
+            claim("Projekt companyhouse.de.", "EXP-901", "Projekt dla companyhouse.de"),
+        ]})
+    assert caught.value.reason == "evidence_mismatch"
+
+
+def test_employer_claim_cannot_borrow_provenance_from_another_record(employer_profile):
+    with pytest.raises(ProviderResponseError) as caught:
+        agent.validate_answer(employer_profile, {"status": "answered", "claims": [
+            claim("Projekt companyhouse.de.", "EXP-901", "companyhouse.de"),
+            claim("Inny projekt companyhouse.de."),
+        ]})
+    assert caught.value.reason == "output_privacy"
 
 
 @pytest.mark.parametrize("payload", [

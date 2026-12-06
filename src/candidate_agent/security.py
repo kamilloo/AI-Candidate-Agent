@@ -230,6 +230,9 @@ _OUTPUT_LINK = re.compile(
     r"|(?<![\w@])(?:[\w-]+\.)+[a-z]{2,63}\b[^\s<>\"'\[\]{}]*", re.I,
 )
 _DOTTED_TECHNOLOGY = re.compile(r"(?:[a-z0-9]+\.js|asp\.net|vb\.net)", re.I)
+_EMPLOYER_NAME = re.compile(r"""(?<![^\s("'„“‘«–—])companyhouse\.de(?=[.!?,;:)…"'”’»–—]*(?:\s|$))""")
+_MARKDOWN_DESTINATION = re.compile(r"\]\s*(?:\((?:\\.|[^\\)])*|:\s*)$")
+_MARKDOWN_BRACKET = re.compile(r"\\.|[\[\]]")
 _OUTPUT_PRIVATE = re.compile(
     r"\b(?:ma\s+\d{1,3}\s+lat\b(?!\s+(?:doswiadczen\w*|staz\w*|praktyk\w*|pracy))|"
     r"\d{1,3}[- ]?letni\w*\s+(?:kandydat\w*|osob\w*|mezczyzn\w*|kobiet\w*)|"
@@ -265,11 +268,26 @@ _OUTPUT_PRIVATE = re.compile(
 )
 
 
-def validate_output_text(text: str, *, evidence_text: str = "") -> None:
+def _plain_employer_name(text: str, start: int) -> bool:
+    if not _EMPLOYER_NAME.match(text, start):
+        return False
+    prefix = text[:start]
+    depth = 0
+    for token in _MARKDOWN_BRACKET.finditer(prefix):
+        if token[0] == "[":
+            depth += 1
+        elif token[0] == "]":
+            depth = max(0, depth - 1)
+    return depth == 0 and not _MARKDOWN_DESTINATION.search(prefix)
+
+
+def validate_output_text(text: str, *, evidence_text: str = "", trusted_source_label: bool = False) -> None:
     """Check bounded output for recognizable sensitive values and unapproved links."""
     def check_link(match: re.Match[str]) -> str:
         value = match[0].rstrip(".!?,;)")
         start = match.start()
+        if employer_documented and _plain_employer_name(text, start):
+            return " "
         if (_DOTTED_TECHNOLOGY.fullmatch(value)
                 and value.casefold() in documented_technologies):
             return " "
@@ -279,6 +297,11 @@ def validate_output_text(text: str, *, evidence_text: str = "") -> None:
             raise ProviderResponseError(ProviderRejectionReason.PRIVACY)
         return " "
 
+    employer_evidence = text if trusted_source_label else evidence_text
+    employer_documented = any(
+        _plain_employer_name(employer_evidence, match.start())
+        for match in _EMPLOYER_NAME.finditer(employer_evidence)
+    )
     documented_values = {match[0].rstrip(".!?,;)") for match in _OUTPUT_LINK.finditer(evidence_text)}
     approved_links = {value for value in documented_values if _PROFESSIONAL_LINK.fullmatch(value)}
     documented_technologies = {

@@ -446,3 +446,7 @@ The focused suite passed 137 tests after registering the shared synthetic profil
 The Polish system instruction asks Gemini to select the most relevant documented facts, use at most three claims with up to 240 characters each and copy a single exact substring of up to 200 characters from each cited record.
 
 When validation rejects a response, the `provider_response_rejected` operational event carries the request, credential and attempt IDs, elapsed time, outcome and one fixed `rejection_reason`. The codes are `provider_envelope`, `provider_usage`, `model_json`, `model_schema`, `evidence_mismatch` and `output_privacy`. The event contains no response content or exception details. Existing public errors and permanent reservations still apply, including the billing stop for contradictory usage counts or bound violations.
+
+## M6B.2 employer name validation
+
+The output validator allows the exact plain-text employer name `companyhouse.de` with ordinary sentence punctuation when the cited evidence text contains the name. Trusted source labels may contain the name independently. Other domain-like names and link forms continue through the existing output controls. Exact quotation matching and the existing diagnostic codes still apply.

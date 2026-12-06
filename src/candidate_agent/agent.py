@@ -422,7 +422,7 @@ def validate_answer(
             raise ProviderResponseError(ProviderRejectionReason.EVIDENCE)
         validate_output_text(claim.quote, evidence_text=record.text)
         validate_output_text(claim.text, evidence_text=record.text)
-        validate_output_text(record.source_label)
+        validate_output_text(record.source_label, trusted_source_label=True)
         sentences.append(claim.text.strip())
         evidence_texts.append(record.text)
         labels[record.id] = PublicEvidence(id=record.id, source=record.source_label)
