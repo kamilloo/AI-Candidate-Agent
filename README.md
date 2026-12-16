@@ -2,79 +2,78 @@
 
 **Secure, evidence-grounded AI candidate representation.**
 
-AI Candidate Agent is a recruitment-focused AI application designed to answer questions about a candidate's professional experience, CV, technical competencies, projects and limitations.
+AI Candidate Agent is a recruitment-focused application that answers questions about a candidate's professional experience, CV, technical competencies, projects and limitations. It was developed for the MKM Labs Forward Deployed Engineer recruitment assignment.
 
-The project is developed as part of the Forward Deployed Engineer recruitment assignment for MKM Labs.
+## What it does
 
-## Project goals
+- Provides a Polish browser chat and a documented REST API.
+- Answers from the approved official CV only and acknowledges undocumented information.
+- Authenticates users with expiring bearer credentials and enforces rolling rate limits and persistent usage reservations.
+- Applies deterministic privacy checks before model execution, validates model output, and attributes answers to approved evidence records.
+- Correlates safe operational events and protected audit records.
 
-- Provide a browser-based chat and documented REST API.
-- Generate factually grounded answers using only the approved official CV.
-- Explicitly communicate uncertainty and undocumented experience.
-- Enforce authentication, access expiration, query quotas and LLM spending limits.
-- Mitigate prompt injection and unauthorized data disclosure.
-- Provide structured observability and correlated question-and-answer audit records.
-- Clearly communicate implementation assumptions and operational constraints.
+The application is a single-candidate evaluation tool, not a public registration platform or a candidate suitability scorer. The private CV profile, secrets, credentials and audit records stay outside public Git.
 
-## Engineering principles
-
-- Evidence before inference.
-- Deterministic controls before LLM decisions.
-- Security and privacy by design.
-- Minimal architectural complexity.
-- Verification before delivery.
-- Transparent engineering trade-offs.
-
-## Approved MVP technology stack
+## Architecture and technology
 
 | Component | Technology |
 |---|---|
-| Backend | Python, FastAPI |
-| Data validation and settings | Pydantic, Pydantic Settings |
-| Persistence | SQLite |
-| Knowledge base | Private YAML, PyYAML |
-| LLM | Google Gen AI SDK — exact model and billing bound pending |
+| Backend | Python, FastAPI, Uvicorn |
+| Validation and settings | Pydantic, Pydantic Settings |
+| Persistence | SQLite (stdlib sqlite3) |
+| Knowledge base | Approved private YAML; synthetic fixture for tests |
+| LLM | Google Gen AI SDK, Gemini 3.1 Flash-Lite; injectable fake by default |
 | Frontend | Jinja2, HTML, CSS, JavaScript |
-| Observability | structlog JSON events, protected SQLite audit |
-| Testing | pytest |
-| Deployment | Existing VPS, Cloudflare, Caddy, Docker Compose |
+| Observability | structlog JSON events and protected SQLite audit |
+| Testing | pytest, mocked provider and browser smoke checks |
+| Deployment | Linux VPS, Docker Compose, Caddy, Cloudflare |
 
-## Operational constraints
+## Current implementation status
 
-| Parameter | Value |
+**M7.1 — recruitment frontend polish merged on 6 December 2026.**
+
+The code includes an offline fake-provider workflow, a restricted Gemini demonstration, controlled paid production support and a one-time evaluation accounting migration. The latest merged PR reports **589 offline tests passed**, with zero failures and zero skips. M7.1 also reports headless Chrome checks at 320px and 960px.
+
+The deployment target is [ai-candidate-agent.kamilpietka.dev](https://ai-candidate-agent.kamilpietka.dev). Repository evidence establishes implementation and reported offline verification, not the current health of the VPS, a completed M7 migration, active reviewer credentials or live acceptance of the latest model response contract.
+
+See [Project status and release roadmap](docs/PROJECT_STATUS.md) for milestones, verification evidence, current policies and remaining acceptance checks.
+
+## Operating controls
+
+| Parameter | Current documented policy |
 |---|---|
-| LLM budget | $5 |
-| Global LLM call limit | 100 |
-| Rate limit | 5 requests/minute per credential |
-| Reviewer access validity | 7 days |
-| Default provider-call quota per token | 50 |
-| Transcript retention | 7 days after evaluation closes |
-| Maximum question length | 500 characters |
-| Request timeout | 60 seconds |
-| Application language | Polish |
+| Reviewer credential validity | 7 days |
+| Chat rate | 5 requests per rolling minute per credential |
+| Access-status rate | Separate admission bucket |
+| Question length | 500 Unicode characters |
+| Processing deadline | 60 seconds |
+| M7 evaluation allocation | Up to 100 new paid attempts; up to 100 per evaluation credential |
+| M7 evaluation reservation | USD 0.02 per admitted attempt; USD 2.00 evaluation ceiling |
+| Provider budget | Documented USD 5 project cap and prepaid balance policy; actual billing is separate and not guaranteed by application reservations |
+| Transcript retention | 7 days following evaluation closure for application-controlled copies |
+| Automatic model retries or reservation refunds | Disabled |
+
+The M7 policy requires an approved one-time ledger migration and fresh paid startup authorization. Earlier policies and historical reservations are preserved; never reset accounting to recover allowance.
 
 ## Documentation
 
-- [Requirements](docs/REQUIREMENTS.md)
-- [Architecture](docs/ARCHITECTURE.md)
-- [API Design](docs/API_DESIGN.md)
-- [Local startup and fixture token](docs/DEVELOPMENT.md#m3-local-rest-api)
-- [Polish chat interface](docs/DEVELOPMENT.md#m4-polish-recruitment-chat)
-- [SQLite Design](docs/SQLITE_DESIGN.md)
-- [Security Design](docs/SECURITY_DESIGN.md)
-- [Implementation Plan](docs/IMPLEMENTATION_PLAN.md)
-- [Final Decisions, Trade-offs and Scope Exclusions](docs/DECISIONS_AND_TRADEOFFS.md)
+- [Project status and release roadmap](docs/PROJECT_STATUS.md) — current summary and release checks
+- [Requirements](docs/REQUIREMENTS.md) — original approved baseline
+- [Architecture](docs/ARCHITECTURE.md) — modular design baseline
+- [API design](docs/API_DESIGN.md) — public contract
+- [SQLite design](docs/SQLITE_DESIGN.md) — original ledger design
+- [Security design](docs/SECURITY_DESIGN.md) — threats and controls
+- [Implementation plan](docs/IMPLEMENTATION_PLAN.md) — historical milestones and original timebox
+- [Decisions and trade-offs](docs/DECISIONS_AND_TRADEOFFS.md) — approved design choices
+- [Development guide](docs/DEVELOPMENT.md) — local setup, implementation history, M6B and M7 updates
+- [M6A release runbook](docs/M6A_RELEASE.md) — controlled paid deployment, subject to later M7 updates
 
-## Project status
+## Local verification
 
-**Current stage: M4 offline Polish chat and REST API available for local verification.**
+Use Python 3.12 or 3.13 and SQLite 3.37 or later. See the [development setup](docs/DEVELOPMENT.md#setup-and-verification) and [local REST API instructions](docs/DEVELOPMENT.md#m3-local-rest-api). Ordinary tests use synthetic profiles, disposable ledgers and mocked network calls.
 
-Implementation target: 255 minutes plus 45 minutes contingency. Planned deployment: https://ai-candidate-agent.kamilpietka.dev (not yet live). The actual CV, candidate profile, credentials and audit data remain outside public Git.
-
-After local startup, open the application root and verify a token issued offline for the disposable ledger. Production startup and paid Gemini execution are disabled. Live acceptance and deployment remain later milestones.
+Do not enable paid mode, transmit the actual CV, or modify a production ledger for local testing.
 
 ## Related project
 
-[AI Job Hunter](https://github.com/kamilloo/AI-Job-Hunter) — evidence-aware job discovery, eligibility screening and LLM-assisted technical assessment.
-
-AI Candidate Agent builds on the engineering principles established in AI Job Hunter, applying them to candidate representation rather than job assessment.
+[AI Job Hunter](https://github.com/kamilloo/AI-Job-Hunter) applies similar engineering principles to evidence-aware job discovery, eligibility screening and technical matching.
