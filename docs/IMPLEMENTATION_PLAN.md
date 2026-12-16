@@ -2,6 +2,8 @@
 
 Version 0.3 | Approved MVP baseline | Requirements v1.4 and technical designs v0.4
 
+> Historical planning baseline. The milestone estimates, pre-implementation statements and original release gates below describe the approved MVP plan, not current project status. See [Project status and release roadmap](PROJECT_STATUS.md), [M6A release](M6A_RELEASE.md) and [M7 accounting](DEVELOPMENT.md#m7-evaluation-accounting) for implemented scope, later owner-approved policies and remaining verification.
+
 ## Baseline and workflow
 
 Deliver the small, secure, Polish CV-only recruitment agent within the customer's estimated 3–5 hours. Approved scope: one FastAPI process, one persistent SQLite database, one model, approved private candidate.yaml v0.3 (39 records), one same-origin Jinja2 chat. Reuse FastAPI, Pydantic/Settings, PyYAML, google-genai, structlog, Uvicorn, Jinja2 and pytest/TestClient. Custom logic is limited to privacy/input policy, credentials, atomic rate/lifetime/global reservations, evidence and audit. No dashboard, owner web token, metrics API, separate settings API, migrations framework, refunds/settlement, external telemetry, separate evaluation runner or CI expansion. Use a single offline ops script and existing SQLite tools. The mandatory controls are not optional to meet the schedule.
