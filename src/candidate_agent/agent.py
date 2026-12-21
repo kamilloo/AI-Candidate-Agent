@@ -141,7 +141,7 @@ def _evaluation_profile(profile: KnowledgeProfile, settings: Settings) -> Knowle
             if not isinstance(supplement, dict) or supplement.keys() != _SUPPLEMENT_CATEGORIES.keys():
                 raise ProfileError("Supplement does not match the approved evidence inventory")
             for record_id, category in _SUPPLEMENT_CATEGORIES.items():
-                declaration = category == "candidate_declaration"
+                declaration = record_id == "SUP-007" or category == "candidate_declaration"
                 record = EvidenceRecord(
                     id=record_id, category=category, text=supplement[record_id],
                     source_type="candidate_declaration" if declaration else "cover_letter",

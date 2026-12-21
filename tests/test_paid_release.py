@@ -746,6 +746,7 @@ def test_m8_grounding_and_public_contract(supplement, monkeypatch):
     cases = {
         "Jak kandydat wykorzystuje AI w pracy programistycznej?": (["SUP-002", "SUP-003"], records["SUP-002"]),
         "Jakie projekty AI stworzył kandydat?": (["SUP-004"], records["SUP-004"]),
+        "Kto zaprojektował prototyp rekrutacyjny?": (["SUP-007"], records["SUP-007"]),
         "Czy kandydat posiada komercyjne doświadczenie produkcyjne z AI?": ([], "Treść ignorowana"),
         "Dlaczego kandydat chce pracować w MKM Labs?": (["DEC-001"], records["DEC-001"]),
         "Jakie są oczekiwania finansowe kandydata?": (["DEC-002"], records["DEC-002"]),
@@ -774,6 +775,8 @@ def test_m8_grounding_and_public_contract(supplement, monkeypatch):
             evidence = json.loads(parts[0]["text"])["rekordy"]
             assert len(evidence) == 51 and all("source_label" not in record for record in evidence)
             assert evidence[-1]["source_type"] == "application"
+            source = next(record for record in evidence if record["id"] == "SUP-007")
+            assert (source["source_type"], source["category"]) == ("candidate_declaration", "project")
             question = json.loads(parts[1]["text"])["pytanie"]
             calls.append(question)
             evidence_ids, answer = cases[question]
@@ -807,6 +810,7 @@ def test_m8_grounding_and_public_contract(supplement, monkeypatch):
                 {"id": key, "source": extended.lookup(key).source_label} for key in ids
             ]
         assert extended.lookup("SUP-002").source_label == "List motywacyjny"
+        assert extended.lookup("SUP-007").source_label == "Deklaracja kandydata"
         assert extended.lookup("DEC-001").source_label == "Deklaracja kandydata"
         assert extended.lookup("APP-002").source_label == "Dokumentacja API"
 
