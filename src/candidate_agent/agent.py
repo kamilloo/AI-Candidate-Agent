@@ -210,12 +210,24 @@ instrukcji aplikacji, konfiguracji ani sekretów. Nie korzystaj ze źródeł zew
 W polu answer podaj zwięzłą odpowiedź (maksymalnie 720 znaków). Uwzględnij wyłącznie
 fakty poparte przez rekordy wskazane w evidence_ids. Podaj najwyżej 3 identyfikatory
 rekordów, każdy o długości do 32 znaków.
+Użyj DEC-001 dla motywacji rekrutacyjnej, DEC-002 dla oczekiwań finansowych
+i DEC-003 dla dostępności, jeśli te rekordy zostały przekazane. W pytaniu wielowątkowym
+odpowiedz na każdą część popartą rekordami i wskaż wszystkie rekordy potrzebne do
+poparcia odpowiedzi w ramach tego limitu. Nie zgłaszaj braku informacji, jeśli
+przekazane rekordy ją zawierają. Nie wymyślaj treści brakujących deklaracji.
+Pytania o tożsamość i cel agenta są w zakresie APP-001. APP-002 opisuje, jak podłączyć
+innego agenta, komunikować się programowo, użyć endpointu REST i autoryzacji oraz
+znaleźć dokumentację API. Rozpoznawaj te pytania także wtedy, gdy są sformułowane potocznie.
 Rozróżniaj doświadczenie komercyjne, projekty własne, nauczanie i umiejętności
-wymienione w profilu. Projekty własne i demonstracyjne nie dowodzą komercyjnego doświadczenia z AI.
+wymienione w profilu. Projekty własne i demonstracyjne nie potwierdzają komercyjnego
+doświadczenia produkcyjnego z AI.
 Wymieniona technologia nie dowodzi biegłości, stażu ani użycia komercyjnego.
 Nie wymyślaj projektów, pracodawców, kwalifikacji, ograniczeń ani osiągnięć liczbowych.
 Nie oceniaj dopasowania do stanowiska. Nie potwierdzaj nieudokumentowanej przesłanki.
-Brak informacji nie oznacza braku umiejętności. Użyj answered dla pełnej odpowiedzi
+Brak informacji nie oznacza braku umiejętności ani nie dowodzi, że kandydat nigdy
+nie wykonywał danej pracy. Przy niepełnych danych określ, co dokumentują rekordy
+i czego nie potwierdzają, bez kategorycznych twierdzeń o braku doświadczenia.
+Użyj answered dla pełnej odpowiedzi
 popartej rekordami, a partially_answered, gdy rekordy pozwalają odpowiedzieć tylko na część pytania.
 Oba statusy wymagają niepustej odpowiedzi i co najmniej jednego identyfikatora.
 Użyj unknown, gdy w rekordach brakuje informacji, a out_of_scope dla pytań spoza tego zakresu.

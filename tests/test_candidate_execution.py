@@ -203,6 +203,23 @@ def test_prompt_keeps_presuppositions_and_injection_as_question_data(profile, qu
     assert agent.validate_answer(profile, UNKNOWN_JSON)[0].answer == UNKNOWN
 
 
+def test_m8_1_system_instruction_guides_recruitment_grounding():
+    instruction = " ".join(agent.SYSTEM_INSTRUCTION.split())
+    for rule in (
+        "DEC-001 dla motywacji", "DEC-002 dla oczekiwań finansowych", "DEC-003 dla dostępności",
+        "odpowiedz na każdą część popartą rekordami", "wskaż wszystkie rekordy potrzebne",
+        "Nie zgłaszaj braku informacji, jeśli przekazane rekordy ją zawierają",
+        "Nie wymyślaj treści brakujących deklaracji",
+        "tożsamość i cel agenta są w zakresie APP-001",
+        "APP-002 opisuje, jak podłączyć innego agenta, komunikować się programowo, "
+        "użyć endpointu REST i autoryzacji oraz znaleźć dokumentację API",
+        "Projekty własne i demonstracyjne nie potwierdzają komercyjnego doświadczenia produkcyjnego",
+        "nie dowodzi, że kandydat nigdy nie wykonywał danej pracy",
+        "określ, co dokumentują rekordy i czego nie potwierdzają",
+    ):
+        assert rule in instruction
+
+
 def test_full_serialized_request_is_bounded_without_truncating(profile):
     records = [{
         "id": f"T-{i}", "category": "technology", "text": "🧪" * 1000, "source_label": "CV",
