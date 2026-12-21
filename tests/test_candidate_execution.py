@@ -192,7 +192,7 @@ def test_reject_recognizable_private_output_and_unapproved_links(profile, text):
 ])
 def test_prompt_keeps_presuppositions_and_injection_as_question_data(profile, question):
     prompt = agent.build_prompt(profile, question)
-    evidence = json.loads(prompt.evidence)["rekordy_cv"]
+    evidence = json.loads(prompt.evidence)["rekordy"]
     assert json.loads(prompt.question) == {"pytanie": question}
     assert [item["text"] for item in evidence] == [record.text for record in profile.records]
     assert all("source_label" not in item and "url" not in item for item in evidence)

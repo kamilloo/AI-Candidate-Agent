@@ -16,8 +16,8 @@ PAID_RESERVATION_MICROUSD = 500_000
 PAID_BUDGET_MICROUSD = 5_000_000
 PAID_MAX_ATTEMPTS = 8
 EVALUATION_RESERVATION_MICROUSD = 20_000
-EVALUATION_BUDGET_MICROUSD = 2_000_000
-EVALUATION_MAX_ATTEMPTS = 100
+EVALUATION_BUDGET_MICROUSD = 4_000_000
+EVALUATION_MAX_ATTEMPTS = 200
 PAID_HOST = "ai-candidate-agent.kamilpietka.dev"
 
 
@@ -42,6 +42,8 @@ class Settings(BaseSettings):
     caddy_peer_ip: IPv4Address | None = None
     database_path: Path = Path("private/agent.db")
     profile_path: Path = Path("data/candidate.example.yaml")
+    supplement_path: Path | None = None
+    supplement_sha256: Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")] | None = None
     provider_api_key: SecretStr | None = Field(default=None, exclude=True, repr=False)
     model: str | None = None
     max_billable_input_tokens: Annotated[int, Field(gt=0)] | None = None
@@ -52,8 +54,8 @@ class Settings(BaseSettings):
     timeout_seconds: Annotated[int, Field(gt=0, le=60)] = 60
     chat_rate_per_minute: Annotated[int, Field(gt=0, le=5)] = 5
     access_rate_per_minute: Annotated[int, Field(gt=0, le=5)] = 5
-    token_valid_days: Annotated[int, Field(gt=0, le=7)] = 7
-    default_token_calls: Annotated[int, Field(gt=0, le=100)] = 50
+    token_valid_days: Annotated[int, Field(gt=0, le=21)] = 7
+    default_token_calls: Annotated[int, Field(gt=0, le=EVALUATION_MAX_ATTEMPTS)] = 50
     global_max_calls: Annotated[int, Field(gt=0, le=100)] = 100
     global_max_cost_microusd: Annotated[int, Field(gt=0, le=5_000_000)] = 5_000_000
     audit_retention_days: Annotated[int, Field(ge=0, le=7)] = 7
@@ -61,8 +63,13 @@ class Settings(BaseSettings):
 
     @model_validator(mode="after")
     def enforce_foundation_safety(self) -> "Settings":
-        if self.default_token_calls > self.global_max_calls:
+        if self.default_token_calls > self.credential_ceiling:
             raise ValueError("Default token quota exceeds the global ceiling")
+        if self.token_valid_days > self.max_token_valid_days:
+            raise ValueError("Default token validity exceeds the release ceiling")
+        if ((self.supplement_path is None) != (self.supplement_sha256 is None)
+                or (self.supplement_path is not None and not self.evaluation_release)):
+            raise ValueError("Supplement requires the evaluation release and an approved fingerprint")
         if (self.fixed_cost_microusd is not None
                 and self.fixed_cost_microusd > self.global_max_cost_microusd):
             raise ValueError("One reservation exceeds the configured budget")
@@ -93,7 +100,18 @@ class Settings(BaseSettings):
 
     @property
     def credential_ceiling(self) -> int:
-        return 50 if self.paid_release and not self.evaluation_release else self.global_max_calls
+        if self.evaluation_release:
+            return EVALUATION_MAX_ATTEMPTS
+        return 50 if self.paid_release else self.global_max_calls
+
+    @property
+    def max_token_valid_days(self) -> int:
+        return 21 if self.evaluation_release else 7
+
+    @property
+    def rate_limits(self) -> tuple[int, int]:
+        """Effective chat and access limits, respectively."""
+        return (12, 30) if self.evaluation_release else (self.chat_rate_per_minute, self.access_rate_per_minute)
 
     def require_paid_release(self) -> None:
         key = self.provider_api_key

@@ -7,7 +7,7 @@ AI Candidate Agent is a recruitment-focused application that answers questions a
 ## What it does
 
 - Provides a Polish browser chat and a documented REST API.
-- Answers from the approved official CV only and acknowledges undocumented information.
+- Uses approved CV evidence, narrowly approved supplementary facts in the evaluation release, and a fixed response for undocumented information.
 - Authenticates users with expiring bearer credentials and enforces rolling rate limits and persistent usage reservations.
 - Applies deterministic privacy checks before model execution, validates model output, and attributes answers to approved evidence records.
 - Correlates safe operational events and protected audit records.
@@ -36,26 +36,26 @@ The code includes an offline fake-provider workflow, a restricted Gemini demonst
 
 The deployment target is [ai-candidate-agent.kamilpietka.dev](https://ai-candidate-agent.kamilpietka.dev). Repository evidence establishes implementation and reported offline verification, not the current health of the VPS, a completed M7 migration, active reviewer credentials or live acceptance of the latest model response contract.
 
-**M8 — approved planning scope (not implemented):** reviewer access, evaluation capacity, and narrowly approved supplemental knowledge. See [M8 re-evaluation plan](docs/M8_REEVALUATION_PLAN.md) for targets and exclusions. Current operating controls below remain M7.1.
+**M8 — implemented for owner review.** Reviewer access, evaluation capacity and supplemental evidence are available in the branch. Deployment awaits separate authorization. See the [M8 reviewer release runbook](docs/M8_RELEASE.md).
 
 See [Project status and release roadmap](docs/PROJECT_STATUS.md) for milestones, verification evidence, current policies and remaining acceptance checks.
 
 ## Operating controls
 
-| Parameter | Current documented policy |
+| Parameter | M8 evaluation release |
 |---|---|
-| Reviewer credential validity | 7 days |
-| Chat rate | 5 requests per rolling minute per credential |
-| Access-status rate | Separate admission bucket |
+| Reviewer credential validity | Up to 21 days at issuance |
+| Chat rate | 12 requests per rolling minute per credential |
+| Access-status rate | 30 requests per rolling minute per credential in a separate admission bucket |
 | Question length | 500 Unicode characters |
 | Processing deadline | 60 seconds |
-| M7 evaluation allocation | Up to 100 new paid attempts; up to 100 per evaluation credential |
-| M7 evaluation reservation | USD 0.02 per admitted attempt; USD 2.00 evaluation ceiling |
+| Evaluation allocation | Up to 200 attempts in the existing evaluation period and up to 200 per evaluation credential |
+| Evaluation reservation | USD 0.02 per reserved attempt with a USD 4.00 evaluation ceiling |
 | Provider budget | Documented USD 5 project cap and prepaid balance policy; actual billing is separate and not guaranteed by application reservations |
 | Transcript retention | 7 days following evaluation closure for application-controlled copies |
 | Automatic model retries or reservation refunds | Disabled |
 
-The M7 policy requires an approved one-time ledger migration and fresh paid startup authorization. Earlier policies and historical reservations are preserved; never reset accounting to recover allowance.
+M8 reuses the existing M7 evaluation ledger and requires fresh paid startup authorization. Historical reservations, prior evaluation use and legacy release limits carry forward.
 
 ## Documentation
 

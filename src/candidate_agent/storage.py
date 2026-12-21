@@ -470,6 +470,8 @@ class Storage:
             "ledger": ledger_id, "release": settings.model_dump(mode="json"),
             "device": identity.st_dev, "inode": identity.st_ino,
             "paid_policy": settings.paid_policy,
+            "rate_limits": settings.rate_limits,
+            "max_token_valid_days": settings.max_token_valid_days,
             "provider_key_digest": sha256(settings.provider_api_key.get_secret_value().encode()).hexdigest(),
             "nonce": nonce,
         }
@@ -680,7 +682,7 @@ class Storage:
         days = self.settings.token_valid_days if valid_days is None else valid_days
         limit = self.settings.default_token_calls if max_calls is None else max_calls
         maximum = self.settings.credential_ceiling
-        if not 1 <= days <= 7 or not 0 <= limit <= maximum:
+        if not 1 <= days <= self.settings.max_token_valid_days or not 0 <= limit <= maximum:
             raise ControlError("invalid_token_options")
         token = generate_token()
         credential_id = str(uuid4())
@@ -752,8 +754,8 @@ class Storage:
         return credential
 
     def admit(self, token: str, bucket: BUCKET, *, request_id: str | None = None) -> Credential:
-        limits = {"chat": self.settings.chat_rate_per_minute,
-                  "access": self.settings.access_rate_per_minute}
+        chat_limit, access_limit = self.settings.rate_limits
+        limits = {"chat": chat_limit, "access": access_limit}
         limit = limits[bucket]
         started = monotonic_ns()
         credential = None

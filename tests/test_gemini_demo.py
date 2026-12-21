@@ -171,7 +171,7 @@ def test_candidate_mode_uses_approved_evidence_and_keeps_original_ledger(
         async def handle_async_request(self, request):
             body = json.loads(request.content)
             evidence, question = (json.loads(item["text"]) for item in body["contents"][0]["parts"])
-            requests.append((question["pytanie"], len(evidence["rekordy_cv"])))
+            requests.append((question["pytanie"], len(evidence["rekordy"])))
             assert usage(ledger) == (len(requests), len(requests) * DEMO_RESERVATION_UNITS)
             if len(requests) == 1:
                 body = envelope()

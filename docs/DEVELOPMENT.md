@@ -461,6 +461,8 @@ These changes are internal to model response handling. Public REST responses, di
 
 ## M7 evaluation accounting
 
+This section records the historical M7 transition. Use the [M8 reviewer release runbook](M8_RELEASE.md) for the updated policy on an existing M7 evaluation ledger.
+
 The one-time evaluation policy admits up to 100 new paid inference attempts.
 Each permanently reserves 20,000 micro-USD, including failed, cancelled and
 timed-out attempts. The evaluation ceiling is 2,000,000 micro-USD. Historical

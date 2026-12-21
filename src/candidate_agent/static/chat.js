@@ -34,9 +34,9 @@
     const accessRequest = "Dzień dobry, proszę o pomoc w uzyskaniu dostępu do asystenta rekrutacyjnego.";
     const availabilityRequest = "Dzień dobry, proszę o informację o dostępności asystenta rekrutacyjnego.";
     const statusLabels = {
-        answered: "Odpowiedź na podstawie CV",
+        answered: "Odpowiedź oparta na źródłach",
         partially_answered: "Odpowiedź częściowa",
-        unknown: "Brak informacji w CV",
+        unknown: "Brak informacji",
         out_of_scope: "Pytanie poza zakresem",
         privacy_restricted: "Ochrona prywatności",
     };
