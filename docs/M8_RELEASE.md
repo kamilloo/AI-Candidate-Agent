@@ -1,8 +1,57 @@
 # M8 reviewer release
 
-The implementation follows [the approved M8 plan](M8_REEVALUATION_PLAN.md). Review and authorize deployment separately. The [M6A runbook](M6A_RELEASE.md) documents trusted ingress, restricted storage, startup authorization and retention. Use the existing M7 evaluation ledger for this release.
+The original implementation follows [the approved M8 plan](M8_REEVALUATION_PLAN.md). The [M6A runbook](M6A_RELEASE.md) documents trusted ingress, restricted storage, startup authorization and retention.
 
-## Effective evaluation policy
+## M8.1 — grounding and reviewer rate limit
+
+The owner reported HTTP 200 on all 12 live M8 recruitment questions. Several answers still omitted available declarations, misclassified API integration questions, or drew an unsupported conclusion about commercial AI work. M8.1 directs the model to use DEC-001 through DEC-003 for motivation, salary and availability, and to cover supported parts of compound questions within the three-citation limit. APP-001 covers agent identity and purpose. APP-002 covers connecting other agents and using the REST API, including endpoint, bearer authentication and documentation. The instruction distinguishes documented personal and demonstration projects from verified commercial production experience and calls for qualified language when evidence is incomplete.
+
+The owner reported that the provider project moved to Tier 1. M8.1 sets both chat and access to 30 admissions per rolling minute per credential in independent buckets. The browser renders these effective settings directly. Provider throttling and failures remain possible. The controls below still apply for credential validity, reservations and the provider budget. The model remains `gemini-3.1-flash-lite`, with the same REST and internal response contracts and all 51 approved records.
+
+### Proposed M8.1 deployment after separate owner authorization
+
+1. Review the M8.1 image and verify the existing provider/startup requirements, including billable-token bounds with the expanded prompt, protected mounts, single worker and trusted Caddy ingress. Retain the private environment, approved CV, supplement and digest. Keep `ACA_GEMINI_RELEASE=paid_candidate_evaluation` and the ledger bindings below.
+2. Stop and drain only the agent. Record the ledger ID, historical and evaluation usage, closure and stop state, and current reviewer credential ID, expiry and remaining allowance through owner-only inspection. Follow the existing protected backup and retention procedure. Keep the current SQLite volume, sidecars and any billing-stop marker. Use the same ledger and reviewer credential. Skip initialization, migration, quota resets and all credential operations that write data.
+3. Inspect the ledger with the approved M8.1 image and compare it with the recorded state. If the deployment gates are satisfied, obtain fresh single-use paid startup authorization and start the worker through the existing runbook. Any closure, billing stop or ledger mismatch blocks this procedure.
+4. With ingress limited to the deployment check until verification is complete, check TLS health, the rendered 30/30 policy, unauthenticated access (401), and authenticated `GET /v1/access` with the current reviewer credential (200 and `Cache-Control: no-store`). Use the existing secure credential handling. Compare accounting and credential metadata again before returning reviewer traffic. These checks use no chat attempts. Any live chat validation requires separate authorization.
+5. To roll back, stop and drain the service, preserve the latest ledger and validate it with the previously approved M8 image. Apply fresh startup authorization and confirm access with the same credential. The M8 image restores the 12/30 rate policy. Preserve all reservations, stops and closure state.
+
+### M8.1 offline verification
+
+The starting revision was `91c224a5e43ba8e718c535681cfca85703d35af5` on local
+`main` and `origin/main`, with no local tag or tracked license notice at that
+revision. Baseline tests used a clean Git export. M8.1 tests ran on
+`fix/m8.1-grounding-and-rate-limit` with pre-existing untracked IDE and
+virtual environment directories. Verification used Linux, CPython 3.13.18,
+SQLite 3.54.1 and the existing virtual environment. Direct dependencies
+are pinned in `pyproject.toml`. There is no tracked lockfile.
+
+| Check | Result |
+|---|---|
+| Baseline `python -m pytest -q -rs` | 598 passed |
+| Focused suite | 269 passed, 334 deselected |
+| Complete M8.1 `python -m pytest -q -rs` | 603 passed, no skips |
+| `uv --no-cache pip check --python .venv/bin/python` | 45 packages checked, all compatible |
+| `uv build --offline` | Built the M8.1 wheel and source distribution from tracked files in a temporary directory |
+| `node --check src/candidate_agent/static/chat.js` and `git diff --check` | Passed |
+
+The focused command was:
+
+```sh
+python -m pytest -q -rs -k 'test_paid_release or test_candidate_execution or test_chat_ui or test_gemini_transport or test_concurrent_rate_admission'
+```
+
+The tests used synthetic profiles, disposable SQLite ledgers and mocked
+provider transport. TestClient exercised startup, access, chat responses
+and the rendered policy. Baseline and focused attempts in the sandbox
+stalled and were interrupted. The completed runs used the local Python
+outside the sandbox and each reported the existing Starlette/AnyIO
+deprecation warning. The first offline build was blocked by the sandbox's
+read-only uv cache and passed when rerun outside the sandbox.
+
+Mocked responses establish contract compatibility. Actual Gemini reasoning quality requires separately authorized live evaluation.
+
+## Original M8 evaluation policy
 
 | Control | Evaluation release |
 |---|---:|
@@ -27,7 +76,7 @@ The schema and the legacy budget row stay as they are. In particular, keep `ACA_
 
 The prompt identifies source types and separates personal or demo work from commercial experience. The backend checks evidence IDs, sets trusted source labels and permits the three approved project URLs and API documentation URL only as exact plain text supported by the corresponding cited record. Existing CV link controls still apply. Citations establish attribution. Reviewers assess whether an answer is semantically supported.
 
-## Deploy and replace reviewer access after authorization
+## Original M8 deployment and reviewer replacement procedure
 
 1. Verify the approved image, VPS resources, Docker/Caddy topology, private mounts, DNS, TLS and provider configuration. Confirm the provider account is eligible for the public deployment and that the existing paid-startup attestations are true. The owner's Gemini Free Tier preference remains unresolved against the production startup contract. Leave production stopped if the required approvals or attestations cannot be satisfied.
 2. Stop only the agent service. Record the ledger ID, historical and evaluation totals, stops, closure state and credential metadata through the approved owner workflow. Use a protected SQLite backup consistent with the retention deadline. Preserve the current ledger, sidecars and stop marker. Confirm the existing M7 evaluation schema with the M8 image and run `owner_ops inspect-ledger`. Skip all initialization and migration commands. Confirm the ledger identity and totals match the recorded values. A closed or billing-stopped ledger requires owner review.

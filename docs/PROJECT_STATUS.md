@@ -5,7 +5,7 @@ This is a documentation summary, not a new acceptance test or authorization to d
 
 ## Executive summary
 
-AI Candidate Agent implements a single-candidate, CV-grounded Polish recruitment chat and REST API. It uses a Python modular monolith, deterministic security and privacy controls, a persistent SQLite ledger and one direct Gemini integration. The most recent merged milestone is M7.1; the original M0–M6 timebox is historical, not a current completion estimate.
+AI Candidate Agent implements a Polish recruitment chat and REST API grounded in the approved CV, candidate supplement and application facts. It uses a Python modular monolith, deterministic security and privacy controls, a persistent SQLite ledger and one direct Gemini integration. M8 is the latest merged milestone. The original M0–M6 timebox describes the historical MVP.
 
 ## Implementation and evidence
 
@@ -32,9 +32,9 @@ Reported test counts are successive snapshots, not additive. The latest PR repor
 
 For operational details, read [M6A release](M6A_RELEASE.md) alongside the subsequent [M6B contract](DEVELOPMENT.md#m6b3-gemini-response-contract) and [M7 accounting](DEVELOPMENT.md#m7-evaluation-accounting). Historical baseline documents describe earlier decisions; contradictions should be reconciled by owner approval rather than silent reinterpretation.
 
-## M8 — implementation submitted for owner review
+## M8 and M8.1 — recruitment re-evaluation
 
-The M8 branch implements A1–A4, C1–C3 and D1–D2. The evaluation release retains the migrated ledger and applies the higher limits in code. The approved CV and separately fingerprinted supplement have distinct provenance. The two application facts describe agent identity and REST integration. See the [M8 plan](M8_REEVALUATION_PLAN.md) for scope and the [reviewer release runbook](M8_RELEASE.md) for owner approval, deployment and replacement credentials. Production deployment and live acceptance remain pending.
+M8 merged through PR #16. The owner reported HTTP 200 on all 12 live recruitment questions and identified grounding issues in several answers. M8.1 improves the instructions for those cases and raises evaluation chat admissions from 12 to 30 per rolling minute per credential. It retains the existing evaluation ledger, credential and evidence sources. M8.1 requires owner review and separate deployment authorization. See the [M8.1 release notes](M8_RELEASE.md#m81--grounding-and-reviewer-rate-limit).
 
 ## Remaining release and evaluation checks
 

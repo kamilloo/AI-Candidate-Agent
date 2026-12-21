@@ -2,6 +2,8 @@
 
 Decision date: 2026-12-21. Status: owner-approved scope. The M8 branch is implemented for owner review. M7.1 remains the most recent merged release. See the [M8 reviewer release runbook](M8_RELEASE.md) for effective branch behavior and deployment gates. This addendum applies only to M8 and supersedes conflicting original baseline requirements only for the specific approved changes below. Do not treat target values as active runtime policy.
 
+The decisions below describe the original M8 scope. The owner-approved M8.1 follow-up supersedes A2 with 30 chat admissions per rolling minute per credential and refines the grounding instructions for C2, C3, D1 and D2, including how to describe incomplete experience evidence. See [M8.1 release notes](M8_RELEASE.md#m81--grounding-and-reviewer-rate-limit) for effective branch policy and verification.
+
 ## Purpose
 
 Make the existing application usable for a manual recruitment re-evaluation: provide sufficient reviewer access and improve factual answers to the missing candidate and integration topics, without introducing new infrastructure or changing inference behavior.

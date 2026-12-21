@@ -30,22 +30,18 @@ The application is a single-candidate evaluation tool, not a public registration
 
 ## Current implementation status
 
-**M7.1 — recruitment frontend polish merged on 6 December 2026.**
+**M8.1 — ready for owner review.** This follow-up to the deployed M8 evaluation improves prompt guidance for recruitment declarations, REST integration and incomplete experience evidence. It raises the evaluation chat rate to 30 requests per rolling minute per credential. Deployment requires separate authorization. See the [M8.1 release notes and deployment procedure](docs/M8_RELEASE.md#m81--grounding-and-reviewer-rate-limit).
 
-The code includes an offline fake-provider workflow, a restricted Gemini demonstration, controlled paid production support and a one-time evaluation accounting migration. The latest merged PR reports **589 offline tests passed**, with zero failures and zero skips. M7.1 also reports headless Chrome checks at 320px and 960px.
-
-The deployment target is [ai-candidate-agent.kamilpietka.dev](https://ai-candidate-agent.kamilpietka.dev). Repository evidence establishes implementation and reported offline verification, not the current health of the VPS, a completed M7 migration, active reviewer credentials or live acceptance of the latest model response contract.
-
-**M8 — implemented for owner review.** Reviewer access, evaluation capacity and supplemental evidence are available in the branch. Deployment awaits separate authorization. See the [M8 reviewer release runbook](docs/M8_RELEASE.md).
+The code includes an offline fake-provider workflow, a restricted Gemini demonstration, controlled paid production support and a one-time evaluation accounting migration. The deployment target is [ai-candidate-agent.kamilpietka.dev](https://ai-candidate-agent.kamilpietka.dev).
 
 See [Project status and release roadmap](docs/PROJECT_STATUS.md) for milestones, verification evidence, current policies and remaining acceptance checks.
 
 ## Operating controls
 
-| Parameter | M8 evaluation release |
+| Parameter | M8.1 evaluation release |
 |---|---|
 | Reviewer credential validity | Up to 21 days at issuance |
-| Chat rate | 12 requests per rolling minute per credential |
+| Chat rate | 30 requests per rolling minute per credential |
 | Access-status rate | 30 requests per rolling minute per credential in a separate admission bucket |
 | Question length | 500 Unicode characters |
 | Processing deadline | 60 seconds |
@@ -55,7 +51,7 @@ See [Project status and release roadmap](docs/PROJECT_STATUS.md) for milestones,
 | Transcript retention | 7 days following evaluation closure for application-controlled copies |
 | Automatic model retries or reservation refunds | Disabled |
 
-M8 reuses the existing M7 evaluation ledger and requires fresh paid startup authorization. Historical reservations, prior evaluation use and legacy release limits carry forward.
+M8.1 reuses the active M8 evaluation ledger and credential and requires fresh paid startup authorization. Historical reservations, prior evaluation use and legacy release limits carry forward.
 
 ## Documentation
 

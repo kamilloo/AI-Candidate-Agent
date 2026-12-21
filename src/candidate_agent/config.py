@@ -111,7 +111,7 @@ class Settings(BaseSettings):
     @property
     def rate_limits(self) -> tuple[int, int]:
         """Effective chat and access limits, respectively."""
-        return (12, 30) if self.evaluation_release else (self.chat_rate_per_minute, self.access_rate_per_minute)
+        return (30, 30) if self.evaluation_release else (self.chat_rate_per_minute, self.access_rate_per_minute)
 
     def require_paid_release(self) -> None:
         key = self.provider_api_key
