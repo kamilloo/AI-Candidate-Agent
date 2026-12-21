@@ -6,6 +6,10 @@ Approved design baseline: Requirements v1.4, technical designs v0.4, implementat
 
 MKM Labs estimates 3–5 hours for the recruitment assignment. The initial P0 plan of 375 minutes was reduced to 255 minutes, with a 45-minute contingency (300 minutes total). The 120-minute reduction (32%) is a planning estimate, not measured development time. The aim is to deliver a secure and usable candidate agent, not a general-purpose production platform. Mandatory requirements and the candidate-approved security, privacy, usage and observability policies are retained; scope is reduced by removing optional features and consolidating implementation.
 
+## Later owner-approved scope: M8 (2026-12-21)
+
+The original trade-offs below are historical. The [M8 re-evaluation plan](M8_REEVALUATION_PLAN.md) records nine specifically approved changes and all rejected backlog items. In particular, M8 permits tightly approved supplementary knowledge alongside CV evidence, not external retrieval or general knowledge; increases evaluation-only access and reservation ceilings without resetting the ledger; and retains the existing security and provider behavior. These are approved targets, not implemented controls.
+
 ## Final decisions and trade-offs
 
 | Decision | Alternatives considered / rejected | Rationale and accepted trade-off |

@@ -36,6 +36,8 @@ The code includes an offline fake-provider workflow, a restricted Gemini demonst
 
 The deployment target is [ai-candidate-agent.kamilpietka.dev](https://ai-candidate-agent.kamilpietka.dev). Repository evidence establishes implementation and reported offline verification, not the current health of the VPS, a completed M7 migration, active reviewer credentials or live acceptance of the latest model response contract.
 
+**M8 — approved planning scope (not implemented):** reviewer access, evaluation capacity, and narrowly approved supplemental knowledge. See [M8 re-evaluation plan](docs/M8_REEVALUATION_PLAN.md) for targets and exclusions. Current operating controls below remain M7.1.
+
 See [Project status and release roadmap](docs/PROJECT_STATUS.md) for milestones, verification evidence, current policies and remaining acceptance checks.
 
 ## Operating controls

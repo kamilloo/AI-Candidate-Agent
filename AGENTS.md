@@ -30,6 +30,10 @@ Requirements v1.4, technical designs v0.4 and implementation plan v0.3 constitut
 
 Do not silently reinterpret conflicting requirements. Report discrepancies and propose the smallest necessary resolution.
 
+### M8 planning addendum (2026-12-21)
+
+For the M8 milestone only, [docs/M8_REEVALUATION_PLAN.md](docs/M8_REEVALUATION_PLAN.md) records the owner-approved exceptions to the historical CV-only policy and evaluation limits in this file and the original baseline. The addendum authorizes only the nine explicitly approved scope changes for planning and subsequent reviewed implementation, not immediate production operations. Preserve all unaffected security, privacy, accounting, inference and review requirements. Do not commit the real candidate supplement or publish private candidate declarations. Current runtime behavior remains unchanged until implementation and authorized deployment.
+
 ## 3. Development principles
 
 - Prefer simple, maintainable and testable solutions.
