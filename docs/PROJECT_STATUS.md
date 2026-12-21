@@ -32,9 +32,9 @@ Reported test counts are successive snapshots, not additive. The latest PR repor
 
 For operational details, read [M6A release](M6A_RELEASE.md) alongside the subsequent [M6B contract](DEVELOPMENT.md#m6b3-gemini-response-contract) and [M7 accounting](DEVELOPMENT.md#m7-evaluation-accounting). Historical baseline documents describe earlier decisions; contradictions should be reconciled by owner approval rather than silent reinterpretation.
 
-## M8 — approved planning scope (2026-12-21)
+## M8 — implementation submitted for owner review
 
-M8 is planned, not implemented or deployed. The owner approved nine focused changes: A1–A4 (reviewer access and evaluation capacity), C1–C3 (approved candidate facts), D1–D2 (agent identity and REST integration). Target limits are 21-day maximum credential validity, 12 chat and 30 access requests/minute per credential, and 200 total evaluation attempts at USD 0.02 (USD 4 evaluation ceiling). Existing evaluation consumption and historical records must remain intact. Provider model, billing behavior, retry policy and other excluded changes remain unchanged. See [M8 re-evaluation plan](M8_REEVALUATION_PLAN.md) for the full decision log, acceptance gates, and unresolved provider-use constraint.
+The M8 branch implements A1–A4, C1–C3 and D1–D2. The evaluation release retains the migrated ledger and applies the higher limits in code. The approved CV and separately fingerprinted supplement have distinct provenance. The two application facts describe agent identity and REST integration. See the [M8 plan](M8_REEVALUATION_PLAN.md) for scope and the [reviewer release runbook](M8_RELEASE.md) for owner approval, deployment and replacement credentials. Production deployment and live acceptance remain pending.
 
 ## Remaining release and evaluation checks
 

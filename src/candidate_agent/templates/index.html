@@ -38,6 +38,8 @@
         Każde pytanie jest rozpatrywane niezależnie.</p>
       {% if ui.test_mode %}
       <p>{{ ui.processing_notice }}</p>
+      {% elif ui.evaluation_release %}
+      <p>Przyjęte pytania, zatwierdzone informacje z profilu kandydata i fakty o aplikacji są przetwarzane przez Google Gemini.</p>
       {% else %}
       <p>Przyjęte pytania i informacje z CV są przetwarzane przez Google Gemini.</p>
       {% endif %}
@@ -116,7 +118,7 @@
             <p id="answer-text"></p>
             <p id="privacy-result" class="muted small" hidden>Nie wykorzystano próby. Wysłanie pytania wlicza się do limitu zapytań na minutę.</p>
             <div id="evidence-panel" hidden>
-              <h4>Źródła w CV</h4>
+              <h4>Źródła odpowiedzi</h4>
               <ul id="evidence-list"></ul>
             </div>
           </section>

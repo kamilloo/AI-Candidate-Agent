@@ -66,19 +66,23 @@ def _chat_presentation(settings: Settings) -> dict[str, int | str | bool | None]
     synthetic_demo = settings.provider == "gemini" and settings.gemini_profile == "synthetic"
     if settings.provider == "gemini":
         source = "dane testowe" if synthetic_demo else "zatwierdzone informacje z CV kandydata"
+        if settings.evaluation_release:
+            source = "zatwierdzone informacje z profilu kandydata i fakty o aplikacji"
         provider = "Google Gemini Paid Services" if settings.paid_release else "Google Gemini"
         processing_notice = (
             f"Przyjęte pytania i {source} są przekazywane do {provider}. "
             "Google stosuje własne zasady przetwarzania i przechowywania danych."
         )
+    chat_rate, access_rate = settings.rate_limits
     return {
         "question_chars": settings.max_question_chars,
         "browser_timeout_ms": (settings.timeout_seconds + _BROWSER_MARGIN_SECONDS) * 1000,
-        "chat_rate": settings.chat_rate_per_minute,
-        "access_rate": settings.access_rate_per_minute,
+        "chat_rate": chat_rate,
+        "access_rate": access_rate,
         "rate_window_seconds": WINDOW_MS // 1000,
         "retention_days": settings.audit_retention_days,
         "test_mode": not settings.paid_release,
+        "evaluation_release": settings.evaluation_release,
         "demo_question": DEMO_QUESTION if synthetic_demo else None,
         "processing_notice": processing_notice,
     }

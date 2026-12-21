@@ -11,6 +11,7 @@ from pydantic import (
 EvidenceCategory = Literal[
     "professional_summary", "contact", "professional_experience", "competency",
     "technology", "teaching", "certification", "education", "language",
+    "project", "candidate_declaration", "application",
 ]
 _SOURCE_URL = TypeAdapter(HttpUrl)
 _PROFILE_CONFIG = ConfigDict(strict=True, frozen=True, extra="forbid", hide_input_in_errors=True)
@@ -57,6 +58,7 @@ class EvidenceRecord(BaseModel):
     text: Annotated[str, StringConstraints(min_length=1, max_length=1000)] = Field(repr=False)
     source_label: Annotated[str, StringConstraints(min_length=1, max_length=200)] = Field(repr=False)
     experience_type: Literal["commercial", "teaching"] | None = None
+    source_type: Literal["cover_letter", "candidate_declaration", "application"] | None = None
 
     @field_validator("id", "text", "source_label")
     @classmethod

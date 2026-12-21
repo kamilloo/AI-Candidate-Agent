@@ -268,9 +268,7 @@ _OUTPUT_PRIVATE = re.compile(
 )
 
 
-def _plain_employer_name(text: str, start: int) -> bool:
-    if not _EMPLOYER_NAME.match(text, start):
-        return False
+def _outside_markdown_link(text: str, start: int) -> bool:
     prefix = text[:start]
     depth = 0
     for token in _MARKDOWN_BRACKET.finditer(prefix):
@@ -281,16 +279,22 @@ def _plain_employer_name(text: str, start: int) -> bool:
     return depth == 0 and not _MARKDOWN_DESTINATION.search(prefix)
 
 
-def validate_output_text(text: str, *, evidence_text: str = "", trusted_source_label: bool = False) -> None:
+def validate_output_text(text: str, *, evidence_text: str = "", trusted_source_label: bool = False,
+                         approved_public_links: tuple[str, ...] = ()) -> None:
     """Check bounded output for recognizable sensitive values and unapproved links."""
     def check_link(match: re.Match[str]) -> str:
         value = match[0].rstrip(".!?,;)")
         start = match.start()
-        if employer_documented and _plain_employer_name(text, start):
+        if employer_documented and _EMPLOYER_NAME.match(text, start) and _outside_markdown_link(text, start):
             return " "
         if (_DOTTED_TECHNOLOGY.fullmatch(value)
                 and value.casefold() in documented_technologies):
             return " "
+        if value in public_links:
+            if ((start == 0 or text[start - 1] in " \t\n(\"'„“‘«–—")
+                    and _outside_markdown_link(text, start)):
+                return " "
+            raise ProviderResponseError(ProviderRejectionReason.PRIVACY)
         if (value not in approved_links
                 or text[max(0, start - 2):start] == "]("
                 or (start > 0 and text[start - 1] in "/@")):
@@ -299,10 +303,11 @@ def validate_output_text(text: str, *, evidence_text: str = "", trusted_source_l
 
     employer_evidence = text if trusted_source_label else evidence_text
     employer_documented = any(
-        _plain_employer_name(employer_evidence, match.start())
+        _outside_markdown_link(employer_evidence, match.start())
         for match in _EMPLOYER_NAME.finditer(employer_evidence)
     )
     documented_values = {match[0].rstrip(".!?,;)") for match in _OUTPUT_LINK.finditer(evidence_text)}
+    public_links = documented_values.intersection(approved_public_links)
     approved_links = {value for value in documented_values if _PROFESSIONAL_LINK.fullmatch(value)}
     documented_technologies = {
         value.casefold() for value in documented_values if _DOTTED_TECHNOLOGY.fullmatch(value)

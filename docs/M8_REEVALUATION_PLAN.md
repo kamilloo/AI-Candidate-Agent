@@ -1,6 +1,6 @@
 # M8 — Recruitment re-evaluation readiness
 
-Decision date: 2026-12-21. Status: owner-approved planning scope; not implemented, tested or deployed. M7.1 remains the most recent implemented release. This addendum applies only to M8 and supersedes conflicting original baseline requirements only for the specific approved changes below. Do not treat target values as active runtime policy.
+Decision date: 2026-12-21. Status: owner-approved scope. The M8 branch is implemented for owner review. M7.1 remains the most recent merged release. See the [M8 reviewer release runbook](M8_RELEASE.md) for effective branch behavior and deployment gates. This addendum applies only to M8 and supersedes conflicting original baseline requirements only for the specific approved changes below. Do not treat target values as active runtime policy.
 
 ## Purpose
 

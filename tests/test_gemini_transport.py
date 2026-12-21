@@ -96,7 +96,7 @@ def test_sdk_sends_one_nonstreaming_developer_api_http_request(
     assert content["role"] == "user"
     evidence, question = [json.loads(part["text"]) for part in content["parts"]]
     assert question == {"pytanie": "Czy kandydat zna Pythona?"}
-    assert [record["id"] for record in evidence["rekordy_cv"]] == ["SUM-001", "TEC-001"]
+    assert [record["id"] for record in evidence["rekordy"]] == ["SUM-001", "TEC-001"]
     config = wire["generationConfig"]
     assert config == {
         "candidateCount": 1, "maxOutputTokens": 1000, "responseMimeType": "application/json",
